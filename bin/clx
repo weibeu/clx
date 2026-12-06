@@ -1,42 +1,42 @@
 #!/usr/bin/env bash
-# cca — run Claude Code on any of several accounts and switch between them
+# clx — run Claude Code on any of several accounts and switch between them
 # mid-session without a browser round-trip. Only the account changes: skills,
 # settings, CLAUDE.md, memory, MCP servers and history all stay in ~/.claude.
 #
 #   main          your normal `/login` (macOS Keychain "Claude Code-credentials"),
-#                 never read, written or touched by cca
+#                 never read, written or touched by clx
 #   <name>        a 1-year `claude setup-token`, stored in the macOS Keychain
-#                 (service "cca-account") and handed to that one Claude process
+#                 (service "clx-account") and handed to that one Claude process
 #                 as CLAUDE_CODE_OAUTH_TOKEN (the documented override)
 #
-# https://github.com/weibeu/claude-accounts
+# https://github.com/weibeu/clx
 set -o nounset -o pipefail
 umask 077
 
-CCA_VERSION=0.1.0
+CLX_VERSION=0.1.0
 
-KC_SERVICE=${CCA_KEYCHAIN_SERVICE:-cca-account}
-CONFIG_DIR=${CCA_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/cca}
-STATE_DIR=${CCA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cca}
+KC_SERVICE=${CLX_KEYCHAIN_SERVICE:-clx-account}
+CONFIG_DIR=${CLX_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/clx}
+STATE_DIR=${CLX_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/clx}
 RUN_DIR=$STATE_DIR/run
 ACCOUNTS_FILE=$CONFIG_DIR/accounts # name<TAB>added_epoch<TAB>expires_epoch
 DEFAULT_FILE=$CONFIG_DIR/default
-CLAUDE_BIN=${CCA_CLAUDE_BIN:-claude}
-SECURITY_BIN=${CCA_SECURITY_BIN:-/usr/bin/security}
-SETTINGS_FILE=${CCA_SETTINGS_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}
-CLAUDE_JSON=${CCA_CLAUDE_JSON:-${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json}
-HOOK_BIN=${CCA_HOOK_BIN:-\$HOME/.local/bin/cca} # literal $HOME: expanded by the hook shell
+CLAUDE_BIN=${CLX_CLAUDE_BIN:-claude}
+SECURITY_BIN=${CLX_SECURITY_BIN:-/usr/bin/security}
+SETTINGS_FILE=${CLX_SETTINGS_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}
+CLAUDE_JSON=${CLX_CLAUDE_JSON:-${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json}
+HOOK_BIN=${CLX_HOOK_BIN:-\$HOME/.local/bin/clx} # literal $HOME: expanded by the hook shell
 TOKEN_DAYS=365
 WARN_DAYS=14
 UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 TOKEN_RE='^sk-ant-oat01-[A-Za-z0-9_-]{20,}$'
 
 # Options that pick or create a conversation; they are dropped on relaunch
-# because cca adds its own --resume <session-id>.
+# because clx adds its own --resume <session-id>.
 RESUME_FLAGS=' -c --continue -r --resume --session-id --fork-session --from-pr '
 
-die() { printf 'cca: %s\n' "$*" >&2; exit 1; }
-say() { printf 'cca: %s\n' "$*" >&2; }
+die() { printf 'clx: %s\n' "$*" >&2; exit 1; }
+say() { printf 'clx: %s\n' "$*" >&2; }
 
 # ---------------------------------------------------------------- accounts --
 
@@ -67,7 +67,7 @@ default_account() {
 }
 
 set_default() {
-	mkdir -p "$CONFIG_DIR"
+	mkdir -p "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
 	printf '%s\n' "$1" >"$DEFAULT_FILE.tmp" && mv "$DEFAULT_FILE.tmp" "$DEFAULT_FILE"
 }
 
@@ -83,7 +83,7 @@ fmt_date() { date -r "$1" +%Y-%m-%d 2>/dev/null || date -d "@$1" +%Y-%m-%d; }
 kc_get() { "$SECURITY_BIN" find-generic-password -s "$KC_SERVICE" -a "$1" -w 2>/dev/null; }
 
 kc_put() { # name token: fed to `security -i` on stdin so it never shows up in argv / ps
-	printf 'add-generic-password -U -s %s -a %s -l cca-%s -w %s\n' "$KC_SERVICE" "$1" "$1" "$2" |
+	printf 'add-generic-password -U -s %s -a %s -l clx-%s -w %s\n' "$KC_SERVICE" "$1" "$1" "$2" |
 		"$SECURITY_BIN" -i >/dev/null 2>&1
 }
 
@@ -96,19 +96,19 @@ run_claude() {
 	local acct=$1 tok rc
 	shift
 	if [[ $acct == main ]]; then
-		CCA_ACCOUNT=main env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR \
+		CLX_ACCOUNT=main env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR \
 			"$CLAUDE_BIN" "$@"
 		return
 	fi
 	tok=$(kc_get "$acct") || true
-	[[ $tok =~ $TOKEN_RE ]] || die "no usable token for '$acct' in the Keychain — run: cca add $acct"
+	[[ $tok =~ $TOKEN_RE ]] || die "no usable token for '$acct' in the Keychain — run: clx add $acct"
 	# CLAUDE_CODE_OAUTH_TOKEN outranks the Keychain login, so this session runs
 	# on $acct while every other session keeps using `main`. It lives only in
 	# this process's environment (never on disk, never in argv). Claude Code
 	# keeps it out of the Bash commands it runs; see README "Security".
 	# (CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR is NOT used: when a Keychain login
 	# exists, Claude Code may silently prefer that login for inference.)
-	CCA_ACCOUNT=$acct CLAUDE_CODE_OAUTH_TOKEN=$tok env -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR \
+	CLX_ACCOUNT=$acct CLAUDE_CODE_OAUTH_TOKEN=$tok env -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR \
 		"$CLAUDE_BIN" "$@"
 	rc=$?
 	tok=
@@ -123,9 +123,9 @@ warn_expiry() {
 	now=$(date +%s)
 	days=$(((exp - now) / 86400))
 	if ((days < 0)); then
-		say "the token for '$acct' expired on $(fmt_date "$exp") — run: cca add $acct"
+		say "the token for '$acct' expired on $(fmt_date "$exp") — run: clx add $acct"
 	elif ((days <= WARN_DAYS)); then
-		say "the token for '$acct' expires in $days day(s) — renew with: cca add $acct"
+		say "the token for '$acct' expires in $days day(s) — renew with: clx add $acct"
 	fi
 }
 
@@ -272,7 +272,7 @@ cmd_launch() {
 		*) break ;;
 		esac
 	done
-	account_exists "$acct" || die "unknown account '$acct' (see: cca ls)"
+	account_exists "$acct" || die "unknown account '$acct' (see: clx ls)"
 	warn_expiry "$acct"
 
 	if is_passthrough "$@"; then
@@ -286,7 +286,7 @@ cmd_launch() {
 	inst=$(mktemp -d "$RUN_DIR/XXXXXXXX") || die "cannot create $RUN_DIR entry"
 	trap 'rm -rf -- "$inst"' EXIT
 	echo $$ >"$inst/pid"
-	export CCA_INSTANCE=$inst
+	export CLX_INSTANCE=$inst
 
 	while :; do
 		rm -f -- "$inst/switch"
@@ -306,7 +306,7 @@ cmd_launch() {
 			say "now on '$acct' — resuming session $sid"
 		else
 			set -- ${RELAUNCH_ARGS[@]+"${RELAUNCH_ARGS[@]}"} --continue
-			say "now on '$acct' — session id unknown (is the hook installed? cca install-hook), continuing the latest session here"
+			say "now on '$acct' — session id unknown (is the hook installed? clx install-hook), continuing the latest session here"
 		fi
 		account_exists "$acct" || die "account '$acct' disappeared"
 		warn_expiry "$acct"
@@ -316,40 +316,40 @@ cmd_launch() {
 
 cmd_use() {
 	local name=${1:-} wpid cpid cur
-	[[ -n $name ]] || die "usage: cca use <account>   (accounts: $(account_names | tr '\n' ' '))"
-	account_exists "$name" || die "unknown account '$name' (see: cca ls)"
+	[[ -n $name ]] || die "usage: clx use <account>   (accounts: $(account_names | tr '\n' ' '))"
+	account_exists "$name" || die "unknown account '$name' (see: clx ls)"
 
-	if ! instance_alive "${CCA_INSTANCE:-}"; then
+	if ! instance_alive "${CLX_INSTANCE:-}"; then
 		set_default "$name"
-		say "default account is now '$name' (applies to new cca sessions)"
+		say "default account is now '$name' (applies to new clx sessions)"
 		return 0
 	fi
 
-	cur=$(head -n1 "$CCA_INSTANCE/account" 2>/dev/null || true)
+	cur=$(head -n1 "$CLX_INSTANCE/account" 2>/dev/null || true)
 	if [[ $cur == "$name" ]]; then
 		say "this session is already on '$name'"
 		return 0
 	fi
-	wpid=$(head -n1 "$CCA_INSTANCE/pid")
+	wpid=$(head -n1 "$CLX_INSTANCE/pid")
 	cpid=$(claude_pid_of "$wpid") ||
-		die "cannot find this session's Claude process — run 'cca use' from a ! command inside a cca session"
+		die "cannot find this session's Claude process — run 'clx use' from a ! command inside a clx session"
 	warn_expiry "$name"
-	printf '%s\n' "$name" >"$CCA_INSTANCE/switch.tmp" && mv "$CCA_INSTANCE/switch.tmp" "$CCA_INSTANCE/switch"
+	printf '%s\n' "$name" >"$CLX_INSTANCE/switch.tmp" && mv "$CLX_INSTANCE/switch.tmp" "$CLX_INSTANCE/switch"
 	say "switching this session from '$cur' to '$name' — Claude restarts and resumes the conversation"
 	kill -TERM "$cpid"
 }
 
 cmd_next() {
 	local cur next
-	if instance_alive "${CCA_INSTANCE:-}"; then
-		cur=$(head -n1 "$CCA_INSTANCE/account")
+	if instance_alive "${CLX_INSTANCE:-}"; then
+		cur=$(head -n1 "$CLX_INSTANCE/account")
 	else
 		cur=$(default_account)
 	fi
 	next=$(account_names | awk -v c="$cur" '
 		{ a[NR] = $0; if ($0 == c) i = NR }
 		END { if (NR > 1) print a[i % NR + 1] }')
-	[[ -n $next ]] || die "only one account configured — add one with: cca add <name>"
+	[[ -n $next ]] || die "only one account configured — add one with: clx add <name>"
 	cmd_use "$next"
 }
 
@@ -358,23 +358,23 @@ cmd_default() {
 		default_account
 		return
 	fi
-	account_exists "$1" || die "unknown account '$1' (see: cca ls)"
+	account_exists "$1" || die "unknown account '$1' (see: clx ls)"
 	set_default "$1"
 	say "default account is now '$1'"
 }
 
 cmd_which() {
-	if instance_alive "${CCA_INSTANCE:-}"; then
-		head -n1 "$CCA_INSTANCE/account"
+	if instance_alive "${CLX_INSTANCE:-}"; then
+		head -n1 "$CLX_INSTANCE/account"
 	else
-		say "not inside a cca session; default account:"
+		say "not inside a clx session; default account:"
 		default_account
 	fi
 }
 
 cmd_ls() {
 	local cur="" def name exp now days detail mark email
-	instance_alive "${CCA_INSTANCE:-}" && cur=$(head -n1 "$CCA_INSTANCE/account")
+	instance_alive "${CLX_INSTANCE:-}" && cur=$(head -n1 "$CLX_INSTANCE/account")
 	def=$(default_account)
 	now=$(date +%s)
 	while IFS= read -r name; do
@@ -385,7 +385,7 @@ cmd_ls() {
 			exp=$(account_expiry "$name")
 			days=$(((exp - now) / 86400))
 			if ((days < 0)); then
-				detail="token EXPIRED $(fmt_date "$exp") — cca add $name"
+				detail="token EXPIRED $(fmt_date "$exp") — clx add $name"
 			else
 				detail="token, expires $(fmt_date "$exp") (${days}d)"
 			fi
@@ -401,11 +401,11 @@ cmd_ls() {
 
 cmd_add() {
 	local name=${1:-} tok back now
-	[[ -n $name ]] || die "usage: cca add <name>"
+	[[ -n $name ]] || die "usage: clx add <name>"
 	valid_name "$name" || die "invalid name '$name': use a-z, 0-9, . _ - (max 32), and not 'main'"
-	[[ -t 0 ]] || die "cca add is interactive; run it in a terminal"
+	[[ -t 0 ]] || die "clx add is interactive; run it in a terminal"
 	if account_exists "$name"; then
-		read -r -p "cca: '$name' exists — replace its token? [y/N] " back
+		read -r -p "clx: '$name' exists — replace its token? [y/N] " back
 		[[ $back == [yY]* ]] || exit 1
 	fi
 
@@ -414,7 +414,7 @@ cmd_add() {
 	env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR "$CLAUDE_BIN" setup-token ||
 		die "claude setup-token failed"
 
-	printf 'cca: step 2/2: paste the token it printed (starts with sk-ant-oat01-, input hidden): ' >&2
+	printf 'clx: step 2/2: paste the token it printed (starts with sk-ant-oat01-, input hidden): ' >&2
 	IFS= read -r -s tok
 	echo >&2
 	tok=$(printf '%s' "$tok" | tr -d '[:space:]')
@@ -427,7 +427,7 @@ cmd_add() {
 	back=
 
 	now=$(date +%s)
-	mkdir -p "$CONFIG_DIR"
+	mkdir -p "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
 	{
 		[[ -f $ACCOUNTS_FILE ]] && awk -F'\t' -v n="$name" '$1 != n' "$ACCOUNTS_FILE"
 		printf '%s\t%s\t%s\n' "$name" "$now" "$((now + TOKEN_DAYS * 86400))"
@@ -437,12 +437,12 @@ cmd_add() {
 	printf '\033[H\033[2J\033[3J' >/dev/tty 2>/dev/null || true
 	say "saved '$name' (token valid until about $(fmt_date "$((now + TOKEN_DAYS * 86400))"))."
 	say "the token was printed in this terminal, so the screen and scrollback were cleared."
-	say "check it with: cca test $name"
+	say "check it with: clx test $name"
 }
 
 cmd_remove() {
 	local name=${1:-}
-	[[ -n $name ]] || die "usage: cca remove <name>"
+	[[ -n $name ]] || die "usage: clx remove <name>"
 	[[ $name != main ]] || die "'main' is your normal login; use /logout in Claude Code to remove it"
 	account_exists "$name" || die "unknown account '$name'"
 	kc_del "$name" || say "no Keychain item for '$name' (already gone)"
@@ -463,10 +463,10 @@ cmd_test() {
 	((rc == 0)) && say "'$name' works" || die "'$name' failed (exit $rc)"
 }
 
-# The hook entry that cca manages in settings.json. It is a no-op unless the
-# session was started by cca.
+# The hook entry that clx manages in settings.json. It is a no-op unless the
+# session was started by clx.
 hook_command() {
-	printf '[ -n "${CCA_INSTANCE:-}" ] && "%s" hook session-start 2>/dev/null; exit 0' "$HOOK_BIN"
+	printf '[ -n "${CLX_INSTANCE:-}" ] && "%s" hook session-start 2>/dev/null; exit 0' "$HOOK_BIN"
 }
 
 cmd_install_hook() {
@@ -480,12 +480,12 @@ cmd_install_hook() {
 		say "hook already installed in $SETTINGS_FILE"
 		return 0
 	fi
-	cp -p "$SETTINGS_FILE" "$SETTINGS_FILE.cca-backup-$(date +%Y%m%d%H%M%S)"
+	cp -p "$SETTINGS_FILE" "$SETTINGS_FILE.clx-backup-$(date +%Y%m%d%H%M%S)"
 	tmp=$(mktemp "$SETTINGS_FILE.XXXXXX")
 	jq --arg c "$cmd" '
 		.hooks.SessionStart = (
 			[ (.hooks.SessionStart // [])[]
-			  | .hooks |= map(select((.command // "") | test("hook session-start") and test("cca") | not))
+			  | .hooks |= map(select((.command // "") | test("hook session-start") and test("clx") | not))
 			  | select((.hooks | length) > 0) ]
 			+ [ { hooks: [ { type: "command", command: $c, timeout: 5 } ] } ]
 		)' "$SETTINGS_FILE" >"$tmp" || { rm -f "$tmp"; die "jq failed"; }
@@ -497,15 +497,15 @@ cmd_install_hook() {
 cmd_uninstall_hook() {
 	local tmp
 	[[ -f $SETTINGS_FILE ]] || return 0
-	jq -e '[.hooks.SessionStart[]?.hooks[]?.command // "" | select(test("hook session-start") and test("cca"))] | length > 0' \
+	jq -e '[.hooks.SessionStart[]?.hooks[]?.command // "" | select(test("hook session-start") and test("clx"))] | length > 0' \
 		"$SETTINGS_FILE" >/dev/null 2>&1 || {
-		say "no cca hook in $SETTINGS_FILE"
+		say "no clx hook in $SETTINGS_FILE"
 		return 0
 	}
-	cp -p "$SETTINGS_FILE" "$SETTINGS_FILE.cca-backup-$(date +%Y%m%d%H%M%S)"
+	cp -p "$SETTINGS_FILE" "$SETTINGS_FILE.clx-backup-$(date +%Y%m%d%H%M%S)"
 	tmp=$(mktemp "$SETTINGS_FILE.XXXXXX")
 	jq '
-		.hooks.SessionStart |= ( map(.hooks |= map(select((.command // "") | test("hook session-start") and test("cca") | not)))
+		.hooks.SessionStart |= ( map(.hooks |= map(select((.command // "") | test("hook session-start") and test("clx") | not)))
 		                         | map(select((.hooks | length) > 0)) )
 		| if (.hooks.SessionStart | length) == 0 then del(.hooks.SessionStart) else . end
 		| if (.hooks | length) == 0 then del(.hooks) else . end' "$SETTINGS_FILE" >"$tmp" || {
@@ -514,7 +514,7 @@ cmd_uninstall_hook() {
 	}
 	chmod 600 "$tmp"
 	mv "$tmp" "$SETTINGS_FILE"
-	say "removed the cca hook from $SETTINGS_FILE"
+	say "removed the clx hook from $SETTINGS_FILE"
 }
 
 # SessionStart hook: remember which session this instance is in. Fires on
@@ -523,42 +523,42 @@ cmd_uninstall_hook() {
 cmd_hook() {
 	local input sid tp
 	[[ ${1:-} == session-start ]] || exit 0
-	instance_ok "${CCA_INSTANCE:-}" || exit 0
+	instance_ok "${CLX_INSTANCE:-}" || exit 0
 	input=$(head -c 65536)
 	sid=$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null) || exit 0
 	tp=$(jq -r '.transcript_path // empty' <<<"$input" 2>/dev/null) || tp=
 	[[ $sid =~ $UUID_RE ]] || exit 0
 	[[ $tp == */subagents/* ]] && exit 0
-	printf '%s\n' "$sid" >"$CCA_INSTANCE/session.tmp" && mv "$CCA_INSTANCE/session.tmp" "$CCA_INSTANCE/session"
+	printf '%s\n' "$sid" >"$CLX_INSTANCE/session.tmp" && mv "$CLX_INSTANCE/session.tmp" "$CLX_INSTANCE/session"
 	exit 0
 }
 
 usage() {
 	cat <<EOF
-cca $CCA_VERSION — Claude Code on several accounts, switchable mid-session
+clx $CLX_VERSION — Claude Code on several accounts, switchable mid-session
 
 start Claude
-  cca [-A <account>] [claude args…]   start Claude Code (default account unless -A)
-  cca -- <claude args…>               pass args that clash with cca commands
+  clx [-A <account>] [claude args…]   start Claude Code (default account unless -A)
+  clx -- <claude args…>               pass args that clash with clx commands
 
 inside a session (as a ! command)
-  ! cca use <account>                 restart this session on <account>, same conversation
-  ! cca next                          same, cycling to the next account
-  ! cca which                         account this session runs on
+  ! clx use <account>                 restart this session on <account>, same conversation
+  ! clx next                          same, cycling to the next account
+  ! clx which                         account this session runs on
 
 accounts
-  cca ls                              list accounts, token expiry, default
-  cca add <name>                      save a 1-year token for another account (browser, once)
-  cca remove <name>                   delete a saved token from the Keychain
-  cca test [<name>]                   one tiny request to check an account works
-  cca default [<name>]                show / set the account new sessions start on
-  cca use <name>                      outside a session: same as cca default <name>
+  clx ls                              list accounts, token expiry, default
+  clx add <name>                      save a 1-year token for another account (browser, once)
+  clx remove <name>                   delete a saved token from the Keychain
+  clx test [<name>]                   one tiny request to check an account works
+  clx default [<name>]                show / set the account new sessions start on
+  clx use <name>                      outside a session: same as clx default <name>
 
 setup
-  cca install-hook                    add the SessionStart hook to ~/.claude/settings.json
-  cca uninstall-hook                  remove it
+  clx install-hook                    add the SessionStart hook to ~/.claude/settings.json
+  clx uninstall-hook                  remove it
 
-'main' is your normal Claude Code login (/login); cca never touches it.
+'main' is your normal Claude Code login (/login); clx never touches it.
 EOF
 }
 
@@ -575,6 +575,6 @@ install-hook) shift; cmd_install_hook ;;
 uninstall-hook) shift; cmd_uninstall_hook ;;
 hook) shift; cmd_hook "$@" ;;
 help | -h | --help) usage ;;
-version | --cca-version) echo "cca $CCA_VERSION" ;;
+version | --clx-version) echo "clx $CLX_VERSION" ;;
 *) cmd_launch "$@" ;;
 esac

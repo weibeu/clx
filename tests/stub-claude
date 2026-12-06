@@ -30,7 +30,7 @@ if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:-} ]]; then
 	IFS= read -r tok <&"$CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" || true
 fi
 {
-	printf 'account=%s fd=%s envtok=%s tok=%s args=' "${CCA_ACCOUNT:-}" \
+	printf 'account=%s fd=%s envtok=%s tok=%s args=' "${CLX_ACCOUNT:-}" \
 		"${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:-}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" "$tok"
 	printf '[%s]' "$@"
 	echo
@@ -43,8 +43,8 @@ case ${1:-exit} in
 switch)
 	trap 'echo "got TERM" >>"$STUB_DIR/log"; exit 143' TERM
 	printf '{"session_id":"%s","transcript_path":"/x/%s.jsonl","source":"startup"}' "$3" "$3" |
-		"$CCA" hook session-start
-	"$CCA" use "$2" 2>>"$STUB_DIR/log"
+		"$CLX" hook session-start
+	"$CLX" use "$2" 2>>"$STUB_DIR/log"
 	sleep 5 &
 	wait
 	echo "not killed" >>"$STUB_DIR/log"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Install cca: symlink it into ~/.local/bin and add its SessionStart hook.
+# Install clx: symlink it into ~/.local/bin and add its SessionStart hook.
 set -euo pipefail
-src=$(cd "$(dirname "$0")" && pwd)/bin/cca
-dest=${CCA_INSTALL_DIR:-$HOME/.local/bin}/cca
+src=$(cd "$(dirname "$0")" && pwd)/bin/clx
+dest=${CLX_INSTALL_DIR:-$HOME/.local/bin}/clx
 
 command -v jq >/dev/null || { echo "install.sh: jq is required" >&2; exit 1; }
 command -v claude >/dev/null || echo "install.sh: warning: claude not found on PATH" >&2
@@ -17,4 +17,4 @@ echo "install.sh: linked $dest -> $src"
 case ":$PATH:" in *":$(dirname "$dest"):"*) ;; *) echo "install.sh: add $(dirname "$dest") to your PATH" >&2 ;; esac
 
 "$dest" install-hook
-echo "install.sh: done. Add accounts with: cca add <name>"
+echo "install.sh: done. Add accounts with: clx add <name>"
