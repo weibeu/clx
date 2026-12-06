@@ -16,9 +16,9 @@ ln -sfn "$src" "$dest"
 echo "install.sh: linked $dest -> $src"
 case ":$PATH:" in *":$(dirname "$dest"):"*) ;; *) echo "install.sh: add $(dirname "$dest") to your PATH" >&2 ;; esac
 
-if [[ $dest == "$HOME/.local/bin/clx" ]]; then
-	"$dest" install-hook
-else
-	CLX_HOOK_BIN=$dest "$dest" install-hook
-fi
+hook_bin=$dest
+[[ $dest == "$HOME/.local/bin/clx" ]] && hook_bin='$HOME/.local/bin/clx' # expanded when the hook runs
+CLX_HOOK_BIN=$hook_bin "$dest" install-hook
+CLX_HOOK_BIN=$hook_bin "$dest" install-statusline ||
+	echo "install.sh: kept your existing status line; 'clx install-statusline --force' replaces it" >&2
 echo "install.sh: done. Add accounts with: clx add <name>"

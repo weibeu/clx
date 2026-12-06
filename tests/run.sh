@@ -122,6 +122,22 @@ check "uninstall removes only the clx hook" jq -e '(.hooks.SessionStart | length
 echo '{not json' >"$CLX_SETTINGS_FILE"
 check "refuses to edit invalid settings.json" bash -c '! "$CLX" install-hook 2>/dev/null && test "$(cat "$CLX_SETTINGS_FILE")" = "{not json"'
 
+echo "status line"
+out=$(echo '{"rate_limits":{"five_hour":{"used_percentage":23.4,"resets_at":null},"seven_day":{"used_percentage":41.6}}}' | CLX_ACCOUNT=alpha "$CLX" statusline)
+check "status line shows account and usage" test "$out" = "alpha · 5h 23% · 7d 42%"
+check "status line without usage shows account" test "$(echo '{}' | CLX_ACCOUNT=alpha "$CLX" statusline)" = alpha
+check "status line outside clx says main" test "$(echo 'not json' | "$CLX" statusline)" = main
+echo '{"model":"opus"}' >"$CLX_SETTINGS_FILE"
+"$CLX" install-statusline 2>/dev/null
+check "install-statusline adds it, keeps settings" jq -e '.model == "opus" and (.statusLine.command | test("statusline"))' "$CLX_SETTINGS_FILE"
+echo '{"statusLine":{"type":"command","command":"mine"}}' >"$CLX_SETTINGS_FILE"
+check "install-statusline refuses to replace another one" bash -c '! "$CLX" install-statusline 2>/dev/null && jq -e ".statusLine.command == \"mine\"" "$CLX_SETTINGS_FILE"'
+"$CLX" uninstall-statusline 2>/dev/null
+check "uninstall-statusline leaves other status lines" jq -e '.statusLine.command == "mine"' "$CLX_SETTINGS_FILE"
+"$CLX" install-statusline --force 2>/dev/null
+"$CLX" uninstall-statusline 2>/dev/null
+check "--force replaces; uninstall removes ours" jq -e '.statusLine == null' "$CLX_SETTINGS_FILE"
+
 echo "secrets"
 check "token never passed in security argv" bash -c '! grep -q "sk-ant" "$STUB_DIR/security-argv"'
 "$CLX" remove beta 2>/dev/null

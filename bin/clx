@@ -463,6 +463,27 @@ cmd_test() {
 	((rc == 0)) && say "'$name' works" || die "'$name' failed (exit $rc)"
 }
 
+# ------------------------------------------------------------ settings.json --
+
+settings_ready() {
+	command -v jq >/dev/null || die "jq is required"
+	mkdir -p "$(dirname "$SETTINGS_FILE")"
+	[[ -f $SETTINGS_FILE ]] || echo '{}' >"$SETTINGS_FILE"
+	jq -e . "$SETTINGS_FILE" >/dev/null 2>&1 || die "$SETTINGS_FILE is not valid JSON; not touching it"
+}
+
+settings_update() { # jq args…: back up, then rewrite atomically with mode 0600
+	local tmp
+	cp -p "$SETTINGS_FILE" "$SETTINGS_FILE.clx-backup-$(date +%Y%m%d%H%M%S)"
+	tmp=$(mktemp "$SETTINGS_FILE.XXXXXX")
+	jq "$@" "$SETTINGS_FILE" >"$tmp" || {
+		rm -f "$tmp"
+		die "jq failed"
+	}
+	chmod 600 "$tmp"
+	mv "$tmp" "$SETTINGS_FILE"
+}
+
 # The hook entry that clx manages in settings.json. It is a no-op unless the
 # session was started by clx.
 hook_command() {
@@ -470,51 +491,80 @@ hook_command() {
 }
 
 cmd_install_hook() {
-	local cmd tmp
-	command -v jq >/dev/null || die "jq is required"
+	local cmd
+	settings_ready
 	cmd=$(hook_command)
-	mkdir -p "$(dirname "$SETTINGS_FILE")"
-	[[ -f $SETTINGS_FILE ]] || echo '{}' >"$SETTINGS_FILE"
-	jq -e . "$SETTINGS_FILE" >/dev/null 2>&1 || die "$SETTINGS_FILE is not valid JSON; not touching it"
 	if jq -e --arg c "$cmd" '[.hooks.SessionStart[]?.hooks[]?.command] | index($c) != null' "$SETTINGS_FILE" >/dev/null; then
 		say "hook already installed in $SETTINGS_FILE"
 		return 0
 	fi
-	cp -p "$SETTINGS_FILE" "$SETTINGS_FILE.clx-backup-$(date +%Y%m%d%H%M%S)"
-	tmp=$(mktemp "$SETTINGS_FILE.XXXXXX")
-	jq --arg c "$cmd" '
+	settings_update --arg c "$cmd" '
 		.hooks.SessionStart = (
 			[ (.hooks.SessionStart // [])[]
 			  | .hooks |= map(select((.command // "") | test("hook session-start") and test("clx") | not))
 			  | select((.hooks | length) > 0) ]
 			+ [ { hooks: [ { type: "command", command: $c, timeout: 5 } ] } ]
-		)' "$SETTINGS_FILE" >"$tmp" || { rm -f "$tmp"; die "jq failed"; }
-	chmod 600 "$tmp"
-	mv "$tmp" "$SETTINGS_FILE"
+		)'
 	say "added the SessionStart hook to $SETTINGS_FILE (backup next to it)"
 }
 
 cmd_uninstall_hook() {
-	local tmp
 	[[ -f $SETTINGS_FILE ]] || return 0
 	jq -e '[.hooks.SessionStart[]?.hooks[]?.command // "" | select(test("hook session-start") and test("clx"))] | length > 0' \
 		"$SETTINGS_FILE" >/dev/null 2>&1 || {
 		say "no clx hook in $SETTINGS_FILE"
 		return 0
 	}
-	cp -p "$SETTINGS_FILE" "$SETTINGS_FILE.clx-backup-$(date +%Y%m%d%H%M%S)"
-	tmp=$(mktemp "$SETTINGS_FILE.XXXXXX")
-	jq '
+	settings_update '
 		.hooks.SessionStart |= ( map(.hooks |= map(select((.command // "") | test("hook session-start") and test("clx") | not)))
 		                         | map(select((.hooks | length) > 0)) )
 		| if (.hooks.SessionStart | length) == 0 then del(.hooks.SessionStart) else . end
-		| if (.hooks | length) == 0 then del(.hooks) else . end' "$SETTINGS_FILE" >"$tmp" || {
-		rm -f "$tmp"
-		die "jq failed"
-	}
-	chmod 600 "$tmp"
-	mv "$tmp" "$SETTINGS_FILE"
+		| if (.hooks | length) == 0 then del(.hooks) else . end'
 	say "removed the clx hook from $SETTINGS_FILE"
+}
+
+statusline_command() { printf '"%s" statusline 2>/dev/null' "$HOOK_BIN"; }
+
+cmd_install_statusline() {
+	local cmd cur
+	settings_ready
+	cmd=$(statusline_command)
+	cur=$(jq -r '.statusLine.command // empty' "$SETTINGS_FILE")
+	if [[ $cur == "$cmd" ]]; then
+		say "status line already installed in $SETTINGS_FILE"
+		return 0
+	fi
+	if jq -e '.statusLine != null' "$SETTINGS_FILE" >/dev/null && [[ ${1:-} != --force ]]; then
+		die "$SETTINGS_FILE already has a statusLine; run 'clx install-statusline --force' to replace it (a backup is kept)"
+	fi
+	settings_update --arg c "$cmd" '.statusLine = { type: "command", command: $c }'
+	say "added the clx status line to $SETTINGS_FILE (backup next to it)"
+}
+
+cmd_uninstall_statusline() {
+	[[ -f $SETTINGS_FILE ]] || return 0
+	jq -e '(.statusLine.command // "") | test("clx") and test("statusline")' "$SETTINGS_FILE" >/dev/null 2>&1 || {
+		say "no clx status line in $SETTINGS_FILE"
+		return 0
+	}
+	settings_update 'del(.statusLine)'
+	say "removed the clx status line from $SETTINGS_FILE"
+}
+
+# Status line: the session's account, plus the 5-hour and 7-day usage that
+# Claude Code reports for the credential this session runs on.
+#   balkrishna · 5h 23% (resets 14:30) · 7d 41% (resets Dec 14)
+cmd_statusline() {
+	local input
+	input=$(head -c 1048576)
+	jq -r --arg acct "${CLX_ACCOUNT:-main}" '
+		def pct: (. // 0) | round | tostring + "%";
+		def resets: if . == null then ""
+			else " (resets " + (if (. - now) < 86400 then strflocaltime("%H:%M") else strflocaltime("%b %-d") end) + ")" end;
+		[ $acct,
+		  (.rate_limits.five_hour // empty | "5h " + (.used_percentage | pct) + (.resets_at | resets)),
+		  (.rate_limits.seven_day // empty | "7d " + (.used_percentage | pct) + (.resets_at | resets)) ]
+		| join(" · ")' <<<"$input" 2>/dev/null || printf '%s\n' "${CLX_ACCOUNT:-main}"
 }
 
 # SessionStart hook: remember which session this instance is in. Fires on
@@ -557,6 +607,8 @@ accounts
 setup
   clx install-hook                    add the SessionStart hook to ~/.claude/settings.json
   clx uninstall-hook                  remove it
+  clx install-statusline [--force]    show account + 5h/7d usage in Claude's status line
+  clx uninstall-statusline            remove it
 
 'main' is your normal Claude Code login (/login); clx never touches it.
 EOF
@@ -573,6 +625,9 @@ which | current) shift; cmd_which ;;
 test) shift; cmd_test "$@" ;;
 install-hook) shift; cmd_install_hook ;;
 uninstall-hook) shift; cmd_uninstall_hook ;;
+install-statusline) shift; cmd_install_statusline "$@" ;;
+uninstall-statusline) shift; cmd_uninstall_statusline ;;
+statusline) shift; cmd_statusline ;;
 hook) shift; cmd_hook "$@" ;;
 help | -h | --help) usage ;;
 version | --clx-version) echo "clx $CLX_VERSION" ;;
