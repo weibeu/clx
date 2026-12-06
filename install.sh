@@ -16,5 +16,9 @@ ln -sfn "$src" "$dest"
 echo "install.sh: linked $dest -> $src"
 case ":$PATH:" in *":$(dirname "$dest"):"*) ;; *) echo "install.sh: add $(dirname "$dest") to your PATH" >&2 ;; esac
 
-"$dest" install-hook
+if [[ $dest == "$HOME/.local/bin/clx" ]]; then
+	"$dest" install-hook
+else
+	CLX_HOOK_BIN=$dest "$dest" install-hook
+fi
 echo "install.sh: done. Add accounts with: clx add <name>"
