@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Fake `claude` for tests. Logs how it was started, then follows the next line
+# of $STUB_DIR/actions: "exit" or "switch <account> <session-id>".
+if [[ ${1:-} == --help ]]; then
+	cat <<'H'
+Usage: claude [options] [command] [prompt]
+
+Options:
+  --add-dir <directories...>            More directories
+  --allowedTools, --allowed-tools <tools...>
+  -c, --continue                        Continue the most recent conversation
+                                        --resume <session-id>, continues that
+  -d, --debug [filter]                  Enable debug mode
+  --fork-session                        When resuming, create a new session ID
+  --model <model>                       Model for the current session
+  -p, --print                           Print response and exit
+  --permission-mode <mode>              Permission mode
+  -r, --resume [value]                  Resume a conversation
+  --session-id <uuid>                   Use a specific session ID
+
+Commands:
+  auth                                  Manage authentication
+  mcp                                   Configure MCP servers
+  plugin|plugins                        Manage plugins
+H
+	exit 0
+fi
+tok=
+if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:-} ]]; then
+	IFS= read -r tok <&"$CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" || true
+fi
+{
+	printf 'account=%s fd=%s envtok=%s tok=%s args=' "${CCA_ACCOUNT:-}" \
+		"${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:-}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" "$tok"
+	printf '[%s]' "$@"
+	echo
+} >>"$STUB_DIR/log"
+
+action=$(head -n1 "$STUB_DIR/actions" 2>/dev/null)
+sed -i '' 1d "$STUB_DIR/actions" 2>/dev/null || true
+set -- $action
+case ${1:-exit} in
+switch)
+	trap 'echo "got TERM" >>"$STUB_DIR/log"; exit 143' TERM
+	printf '{"session_id":"%s","transcript_path":"/x/%s.jsonl","source":"startup"}' "$3" "$3" |
+		"$CCA" hook session-start
+	"$CCA" use "$2" 2>>"$STUB_DIR/log"
+	sleep 5 &
+	wait
+	echo "not killed" >>"$STUB_DIR/log"
+	exit 0
+	;;
+*) exit 0 ;;
+esac

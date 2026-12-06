@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Fake /usr/bin/security for tests: items live in $STUB_DIR/kc/<service>__<account>.
+kc=$STUB_DIR/kc
+mkdir -p "$kc"
+parse() { s='' a='' w=''; while (($#)); do case $1 in -s) s=$2; shift 2 ;; -a) a=$2; shift 2 ;; -w) w=${2:-}; shift 2 || shift ;; *) shift ;; esac; done; }
+case $1 in
+-i)
+	while read -r -a words; do
+		[[ ${words[0]:-} == add-generic-password ]] || continue
+		parse "${words[@]:1}"
+		printf '%s' "$w" >"$kc/${s}__${a}"
+		echo "argv-check: $0 $*" >>"$STUB_DIR/security-argv"
+	done ;;
+find-generic-password) shift; parse "$@"; [[ -f $kc/${s}__${a} ]] || exit 44; cat "$kc/${s}__${a}"; echo ;;
+delete-generic-password) shift; parse "$@"; [[ -f $kc/${s}__${a} ]] || exit 44; rm -f "$kc/${s}__${a}" ;;
+*) exit 2 ;;
+esac
