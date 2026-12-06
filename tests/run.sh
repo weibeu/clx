@@ -142,6 +142,8 @@ echo "secrets"
 check "token never passed in security argv" bash -c '! grep -q "sk-ant" "$STUB_DIR/security-argv"'
 "$CLX" remove beta 2>/dev/null
 check "remove deletes Keychain item and entry" bash -c 'test ! -e "$STUB_DIR/kc/clx-account__beta" && ! grep -q "^beta" "$CLX_CONFIG_DIR/accounts"'
+"$CLX" rm alpha 2>/dev/null
+check "rm is an alias for remove" bash -c 'test ! -e "$STUB_DIR/kc/clx-account__alpha"'
 check "remove refuses main" bash -c '! "$CLX" remove main 2>/dev/null'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

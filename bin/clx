@@ -590,6 +590,7 @@ clx $CLX_VERSION — Claude Code on several accounts, switchable mid-session
 start Claude
   clx [-A <account>] [claude args…]   start Claude Code (default account unless -A)
   clx -- <claude args…>               pass args that clash with clx commands
+                                      (e.g. clx -- rm <session> for claude rm)
 
 inside a session (as a ! command)
   ! clx use <account>                 restart this session on <account>, same conversation
@@ -599,7 +600,7 @@ inside a session (as a ! command)
 accounts
   clx ls                              list accounts, token expiry, default
   clx add <name>                      save a 1-year token for another account (browser, once)
-  clx remove <name>                   delete a saved token from the Keychain
+  clx remove|rm <name>                delete a saved token from the Keychain
   clx test [<name>]                   one tiny request to check an account works
   clx default [<name>]                show / set the account new sessions start on
   clx use <name>                      outside a session: same as clx default <name>
@@ -616,7 +617,7 @@ EOF
 
 case ${1:-} in
 add) shift; cmd_add "$@" ;;
-remove) shift; cmd_remove "$@" ;;
+remove | rm) shift; cmd_remove "$@" ;;
 ls | list) shift; cmd_ls ;;
 use) shift; cmd_use "$@" ;;
 next) shift; cmd_next ;;

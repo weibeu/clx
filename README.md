@@ -44,7 +44,7 @@ clx [-A <account>] [claude args]   start Claude Code
 
 clx ls                             list accounts and token expiry
 clx add <name>                     add an account
-clx remove <name>                  delete an account's token
+clx remove <name>                  delete an account's token (alias: rm)
 clx test [<name>]                  send one small request to check an account
 clx default [<name>]               show or set the default account
 clx install-statusline [--force]   add the status line
