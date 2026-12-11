@@ -51,9 +51,8 @@ echo '{"oauthAccount":{"emailAddress":"me@example.com"}}' >"$CLX_CLAUDE_JSON"
 echo "accounts"
 out=$("$CLX" ls 2>&1)
 check "ls lists every account" grep -qE 'main .* alpha|alpha' <<<"$out"
-check "ls names the main login" grep -qF 'main is your /login (me@example.com)' <<<"$out"
 check "ls marks the default" grep -qE 'main .*default' <<<"$out"
-check "ls warns about a token close to expiry" grep -qE 'beta .*token expires in [45] days' <<<"$out"
+check "ls warns about a token close to expiry" grep -qE 'beta .*token expires in [45]d' <<<"$out"
 check "unknown account rejected" bash -c '! "$CLX" use nope'
 "$CLX" use alpha 2>/dev/null
 check "use outside a session sets the default" test "$("$CLX" default)" = alpha
@@ -104,10 +103,10 @@ RL='{"rate_limits":{"five_hour":{"used_percentage":23.4,"resets_at":4102444800},
 reset_run
 printf 'statusline %s\n' "$RL" >"$STUB_DIR/actions"
 "$CLX" -A alpha 2>/dev/null
-check "status line in a clx session shows its account and usage" grep -qE '^statusline: alpha │ 5h 76% left · .* │ 7d 58% left$' "$STUB_DIR/log"
+check "status line in a clx session shows its account and usage" grep -qE '^statusline: alpha · 58% left · refills in ' "$STUB_DIR/log"
 check "status line records the account's usage" test -f "$CLX_STATE_DIR/usage/alpha.json"
 out=$(printf '%s' "$RL" | CLX_ACCOUNT=alpha "$CLX" statusline)
-check "CLX_ACCOUNT alone is not trusted (a claude inside a session runs on main)" grep -qE '^main │' <<<"$out"
+check "CLX_ACCOUNT alone is not trusted (a claude inside a session runs on main)" grep -qE '^main · ' <<<"$out"
 check "status line without usage shows only the account" test "$(echo '{}' | "$CLX" statusline)" = main
 check "status line survives bad input" test "$(echo 'not json' | "$CLX" statusline)" = main
 
@@ -120,7 +119,7 @@ check "checks never carry the session's instance" bash -c '! grep "stream-json" 
 check "checks use each account's own token" grep -qF "account=beta inst= envtok=$TOK_B args=[-p]" "$STUB_DIR/log"
 check "ls shows what is left" grep -qE 'alpha .* 61%' <<<"$out"
 check "ls shows a failed check" grep -qE 'main .*subscription unavailable' <<<"$out"
-check "ls suggests the account with most room" grep -qF 'Most room left: alpha' <<<"$out"
+check "ls suggests the account with most usage left" grep -qF 'Best now: alpha (61% left)' <<<"$out"
 json=$("$CLX" ls --json)
 check "ls --json is valid and carries what is left" jq -e '.[] | select(.account == "alpha") | .windows.seven_day.left_percent == 61' <<<"$json"
 check "ls --json carries errors" jq -e '.[] | select(.account == "main") | .error | test("subscription")' <<<"$json"

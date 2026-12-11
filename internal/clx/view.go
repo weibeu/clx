@@ -1,8 +1,10 @@
 package clx
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,29 +49,56 @@ func (s *snapshot) window(name string) *window {
 	return nil
 }
 
-// usageCell renders one window for `clx ls`: "61%  ▰▰▰▰▱▱  Tue 17:30", or
-// without the bar ("61%  Tue 17:30") when the terminal is narrow.
-func usageCell(w *window, now time.Time, bars bool) string {
-	st := stateOf(w, now)
-	bar := func(left float64) string {
-		if bars {
-			return "  " + meter(left, 6)
+// windowLabels names the limits as people say them.
+var windowLabels = map[string]string{"five_hour": "5-hour", "seven_day": "weekly"}
+
+// nextRefill is when an account's LEFT figure goes up: the reset of the
+// limit with the least left (the one holding it back), the sooner one on a
+// tie.
+func nextRefill(s *snapshot, now time.Time) (time.Time, string, bool) {
+	var at time.Time
+	var label string
+	least := 101.0
+	for _, k := range []string{"five_hour", "seven_day"} {
+		st := stateOf(s.window(k), now)
+		if !st.Known || st.ResetsAt.IsZero() {
+			continue
 		}
-		return ""
+		if st.Left < least || (st.Left == least && st.ResetsAt.Before(at)) {
+			at, label, least = st.ResetsAt, windowLabels[k], st.Left
+		}
 	}
+	return at, label, !at.IsZero()
+}
+
+// backAt is when a limited account is usable again: once every limit it
+// has hit resets. limits names them ("weekly", "5-hour + weekly").
+func backAt(s *snapshot, now time.Time) (time.Time, string) {
+	var at time.Time
+	var hit []string
+	for _, k := range []string{"five_hour", "seven_day"} {
+		if st := stateOf(s.window(k), now); st.Limited {
+			hit = append(hit, windowLabels[k])
+			if st.ResetsAt.After(at) {
+				at = st.ResetsAt
+			}
+		}
+	}
+	return at, strings.Join(hit, " + ")
+}
+
+// fmtIn formats a time to come as a countdown: 35m, 4h 10m, 2d 3h.
+func fmtIn(d time.Duration) string {
 	switch {
-	case !st.Known:
-		return stDim.Render("—")
-	case st.Reset:
-		return stGreen.Render("100%") + bar(100) + "  " + stDim.Render("reset")
-	case st.Limited:
-		return stRed.Render("limit") + stDim.Render(" until "+fmtWhen(st.ResetsAt, now))
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+	default:
+		return fmt.Sprintf("%dd %dh", int(d.Hours()/24), int(d.Hours())%24)
 	}
-	cell := leftStyle(st.Left).Render(fmt.Sprintf("%3.0f%%", st.Left)) + bar(st.Left)
-	if !st.ResetsAt.IsZero() {
-		cell += "  " + stDim.Render(fmtWhen(st.ResetsAt, now))
-	}
-	return cell
 }
 
 // lsRow is everything `clx ls` knows about one account.
@@ -108,23 +137,32 @@ func gatherRows() ([]lsRow, error) {
 	return rows, nil
 }
 
+// notesFor lists what else is worth knowing about an account.
 func notesFor(r lsRow, now time.Time) string {
 	var tags []string
-	// A reached limit already shows in its column.
-	if r.Usage != nil && r.Usage.Error != "" && r.Usage.Error != errLimitReached {
-		tags = append(tags, stRed.Render("✗ "+r.Usage.Error))
-	}
-	if r.Usage != nil && r.Usage.Overage == "allowed" {
-		tags = append(tags, stYellow.Render("extra usage on (billed at API rates)"))
+	others := r.Sessions
+	if r.Current {
+		tags = append(tags, stAccent.Render("this session"))
+		others--
 	}
 	switch {
-	case r.Sessions == 1:
-		tags = append(tags, stCyan.Render("● 1 session"))
-	case r.Sessions > 1:
-		tags = append(tags, stCyan.Render(fmt.Sprintf("● %d sessions", r.Sessions)))
+	case others == 1 && r.Current:
+		tags = append(tags, stCyan.Render("1 other"))
+	case others > 1 && r.Current:
+		tags = append(tags, stCyan.Render(fmt.Sprintf("%d others", others)))
+	case others == 1:
+		tags = append(tags, stCyan.Render("1 session"))
+	case others > 1:
+		tags = append(tags, stCyan.Render(fmt.Sprintf("%d sessions", others)))
 	}
 	if r.Default {
-		tags = append(tags, "default")
+		tags = append(tags, stDim.Render("default"))
+	}
+	if r.Usage != nil && r.Usage.Overage == "allowed" {
+		tags = append(tags, stYellow.Render("extra usage on"))
+	}
+	if r.Usage != nil && now.Sub(time.Unix(r.Usage.At, 0)) > time.Hour {
+		tags = append(tags, stDim.Render("as of "+fmtAgo(time.Unix(r.Usage.At, 0), now)))
 	}
 	if !r.Account.isMain() {
 		days := int(r.Account.Expires.Sub(now).Hours() / 24)
@@ -132,77 +170,131 @@ func notesFor(r lsRow, now time.Time) string {
 		case r.Account.Expires.Before(now):
 			tags = append(tags, stRed.Render("token expired"))
 		case days <= 14:
-			tags = append(tags, stYellow.Render(fmt.Sprintf("token expires in %s", plural(days, "day"))))
+			tags = append(tags, stYellow.Render(fmt.Sprintf("token expires in %dd", days)))
 		}
 	}
 	return strings.Join(tags, stDim.Render(" · "))
 }
 
-// renderLs renders the `clx ls` table for a terminal width columns wide (0:
-// no limit). Narrow terminals lose the bars, and long notes wrap inside
-// their column instead of breaking the table.
-func renderLs(rows []lsRow, now time.Time, width int) string {
-	bars := width == 0 || width >= 120
-	t := table.New().
+// lsTable is a borderless table with an underlined header.
+func lsTable(headers ...string) *table.Table {
+	last := len(headers) - 1
+	return table.New().
 		Border(lipgloss.NormalBorder()).
 		BorderTop(false).BorderBottom(false).BorderLeft(false).BorderRight(false).
 		BorderColumn(false).BorderHeader(true).
 		BorderStyle(stDim).
-		Headers("ACCOUNT", "5-HOUR LEFT", "WEEKLY LEFT", "UPDATED", "NOTES").
+		Headers(headers...).
 		StyleFunc(func(row, col int) lipgloss.Style {
-			s := lipgloss.NewStyle().PaddingRight(3)
+			s := lipgloss.NewStyle()
+			if col != last {
+				s = s.PaddingRight(3)
+			}
 			if row == table.HeaderRow {
 				return s.Inherit(stHeader)
 			}
 			return s
 		})
+}
 
-	var stale, current bool
-	for _, r := range rows {
-		label := "  " + name(r.Account.Name)
-		if r.Current {
-			label = stAccent.Render("▸ ") + name(r.Account.Name)
-			current = true
-		}
-		updated := stDim.Render("never")
-		if r.Usage != nil {
-			at := time.Unix(r.Usage.At, 0)
-			updated = fmtAgo(at, now)
-			if now.Sub(at) > time.Hour {
-				updated = stDim.Render(updated)
-				stale = true
-			}
-		} else {
-			stale = true
-		}
-		t.Row(label, usageCell(r.Usage.window("five_hour"), now, bars), usageCell(r.Usage.window("seven_day"), now, bars), updated, notesFor(r, now))
-	}
-
+// fit renders t, wrapping cells only if it would be wider than the terminal.
+func fit(t *table.Table, width int) string {
 	if width > 0 && lipgloss.Width(t.Render()) > width {
 		t.Width(width).Wrap(true)
 	}
-	var b strings.Builder
-	b.WriteString(t.Render())
-	b.WriteString("\n\n")
-	var foot []string
-	if current {
-		foot = append(foot, stAccent.Render("▸")+stDim.Render(" this session"))
-	}
-	if email := mainEmail(); email != "" {
-		foot = append(foot, stDim.Render("main is your /login ("+email+")"))
-	}
-	b.WriteString("  " + strings.Join(foot, stDim.Render(" · ")) + "\n")
-	if best, ok := bestRow(rows, now); ok {
-		if best.Current {
-			b.WriteString("  " + stDim.Render("This session's account has the most room left.") + "\n")
-		} else {
-			b.WriteString("  " + stDim.Render("Most room left: ") + name(best.Account.Name) + stDim.Render(". Switch a session with ") + code("! clx use "+best.Account.Name) + "\n")
+	return t.Render()
+}
+
+// renderLs renders `clx ls`: one short row per account, in availability
+// order (see sortByRoom), and a two-line summary. It fits 80 columns; long
+// notes wrap inside their column on narrower terminals.
+func renderLs(rows []lsRow, now time.Time, width int) string {
+	const bar = 10
+	t := lsTable("ACCOUNT", "LEFT", "NEXT", "NOTES")
+	var best, firstBack *lsRow
+	for i := range rows {
+		r := rows[i]
+		var left, next string
+		switch g, _ := availability(r, now); g {
+		case 0: // usable: how much is left, when it goes up
+			l, _ := room(r, now)
+			if best == nil {
+				best = &rows[i]
+			}
+			left = meter(l, bar) + "  " + leftStyle(l).Render(fmt.Sprintf("%3.0f%%", l))
+			next = stDim.Render("—")
+			if at, _, ok := nextRefill(r.Usage, now); ok {
+				next = stDim.Render("refills in " + fmtIn(at.Sub(now)))
+			}
+		case 2: // used up: when it is back
+			if firstBack == nil {
+				firstBack = &rows[i]
+			}
+			at, _ := backAt(r.Usage, now)
+			left = stDim.Render(strings.Repeat(barEmpty, bar)) + "  " + stRed.Render(" out")
+			next = stYellow.Render("back in " + fmtIn(at.Sub(now)))
+		case 1: // no usage data yet
+			left = stDim.Render(strings.Repeat(" ", bar) + "     —")
+			next = stDim.Render("not checked yet")
+		default: // the last check failed
+			left = strings.Repeat(" ", bar) + "  " + stRed.Render("   ✗")
+			next = stRed.Render(r.Usage.Error)
 		}
+		t.Row(name(r.Account.Name), left, next, notesFor(r, now))
 	}
-	if stale {
-		b.WriteString("  " + stDim.Render("Running sessions keep this current. To check every account now, run ") + code("clx ls -r") + "\n")
+
+	var b strings.Builder
+	b.WriteString(fit(t, width) + "\n\n")
+	if best != nil {
+		l, _ := room(*best, now)
+		line := stDim.Render("Best now: ") + name(best.Account.Name) + stDim.Render(fmt.Sprintf(" (%.0f%% left)", l))
+		if !best.Current {
+			line += stDim.Render(" · ") + code("! clx use "+best.Account.Name)
+		}
+		b.WriteString(line + "\n")
+	}
+	if firstBack != nil {
+		at, _ := backAt(firstBack.Usage, now)
+		b.WriteString(stDim.Render("First back: ") + name(firstBack.Account.Name) + stDim.Render(", in "+fmtIn(at.Sub(now))+" ("+fmtWhen(at, now)+")") + "\n")
+	}
+	unchecked := !slices.ContainsFunc(rows, func(r lsRow) bool { return r.Usage != nil })
+	if unchecked && len(rows) > 0 {
+		b.WriteString(stDim.Render("No usage figures yet. Check every account with ") + code("clx ls -r") + "\n")
 	}
 	return b.String()
+}
+
+// availability sorts accounts into groups: 0 usable (key: how much is left,
+// most first), 2 used up (key: when back, soonest first), 1 no usage data
+// yet, 3 failing. Groups sort 0, 2, 1, 3: what you can use, then what comes
+// back, then the rest.
+func availability(r lsRow, now time.Time) (group int, key float64) {
+	if r.Usage != nil && r.Usage.Error != "" && r.Usage.Error != errLimitReached {
+		return 3, 0
+	}
+	if left, ok := room(r, now); ok {
+		return 0, -left
+	}
+	if r.Usage != nil {
+		if at, _ := backAt(r.Usage, now); !at.IsZero() {
+			return 2, float64(at.Unix())
+		}
+	}
+	return 1, 0
+}
+
+var groupOrder = map[int]int{0: 0, 2: 1, 1: 2, 3: 3}
+
+// sortByRoom sorts rows by availability, keeping list order for ties.
+func sortByRoom(rows []lsRow, now time.Time) {
+	slices.SortStableFunc(rows, func(a, b lsRow) int {
+		ga, ka := availability(a, now)
+		gb, kb := availability(b, now)
+		if ga != gb {
+			return cmp.Compare(groupOrder[ga], groupOrder[gb])
+		}
+		return cmp.Compare(ka, kb)
+	})
 }
 
 // room is how much an account can still do: the smaller of what is left in
@@ -238,9 +330,10 @@ func bestRow(rows []lsRow, now time.Time) (lsRow, bool) {
 	return best, found
 }
 
-// statusLine renders the status line text, e.g.
+// statusLine renders the status line text, in the same terms as `clx ls`:
 //
-//	sateesh │ 5h 76% left · 14:30 │ 7d 61% left · Sun 01:30
+//	work · 55% left · refills in 1h 49m
+//	side · out · back in 1h 19m
 func statusLine(acct string, windows map[string]window, now time.Time, color bool) string {
 	paint := func(st lipgloss.Style, s string) string {
 		if color {
@@ -249,28 +342,19 @@ func statusLine(acct string, windows map[string]window, now time.Time, color boo
 		return s
 	}
 	parts := []string{paint(stBold, acct)}
-	for _, k := range []struct{ key, label string }{{"five_hour", "5h"}, {"seven_day", "7d"}} {
-		w, ok := windows[k.key]
-		if !ok {
-			continue
+	r := lsRow{Usage: &snapshot{Windows: windows}}
+	switch g, _ := availability(r, now); g {
+	case 0:
+		l, _ := room(r, now)
+		parts = append(parts, paint(leftStyle(l), fmt.Sprintf("%.0f%% left", l)))
+		if at, _, ok := nextRefill(r.Usage, now); ok {
+			parts = append(parts, paint(stDim, "refills in "+fmtIn(at.Sub(now))))
 		}
-		st := stateOf(&w, now)
-		switch {
-		case !st.Known:
-			continue
-		case st.Reset:
-			parts = append(parts, k.label+" "+paint(stGreen, "100% left"))
-		case st.Limited:
-			parts = append(parts, k.label+" "+paint(stRed, "limit reached")+paint(stDim, ", back "+fmtWhen(st.ResetsAt, now)))
-		default:
-			p := k.label + " " + paint(leftStyle(st.Left), fmt.Sprintf("%.0f%% left", st.Left))
-			if !st.ResetsAt.IsZero() {
-				p += paint(stDim, " · "+fmtWhen(st.ResetsAt, now))
-			}
-			parts = append(parts, p)
-		}
+	case 2:
+		at, _ := backAt(r.Usage, now)
+		parts = append(parts, paint(stRed, "out"), paint(stYellow, "back in "+fmtIn(at.Sub(now))))
 	}
-	return strings.Join(parts, paint(stDim, " │ "))
+	return strings.Join(parts, paint(stDim, " · "))
 }
 
 // lsJSON is the machine-readable form of one `clx ls` row.

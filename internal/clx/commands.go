@@ -219,7 +219,8 @@ func cmdLs() *cobra.Command {
 		Aliases: []string{"list", "usage"},
 		Short:   "Accounts and how much usage each has left",
 		Long: `List your accounts with how much of the 5-hour and weekly limits each has
-left, when those limits reset, and which accounts running sessions use.
+left, which accounts are out of usage and when each is back, and which
+accounts running sessions use.
 
 Running sessions keep these numbers current through the status line. With
 --refresh, clx checks every account now by sending one tiny request on each
@@ -244,6 +245,7 @@ Running sessions keep these numbers current through the status line. With
 				rows = slices.DeleteFunc(rows, func(r lsRow) bool { return !slices.Contains(args, r.Account.Name) })
 			}
 			now := time.Now()
+			sortByRoom(rows, now)
 			if asJSON {
 				out := make([]lsJSON, 0, len(rows))
 				for _, r := range rows {
@@ -253,7 +255,6 @@ Running sessions keep these numbers current through the status line. With
 				enc.SetIndent("", "  ")
 				return enc.Encode(out)
 			}
-			fmt.Println()
 			printOut(renderLs(rows, now, terminalWidth()))
 			return nil
 		},
@@ -324,9 +325,9 @@ func testAccount(acct account) error {
 	if u.Error != "" {
 		return fmt.Errorf("account %s: %s", acct.Name, u.Error)
 	}
-	// The status line without its leading account name: "5h 76% left · 14:30 │ …".
+	// The status line without its leading account name: "55% left · refills in 4h".
 	usage := strings.TrimPrefix(statusLine(acct.Name, u.Windows, time.Now(), true), stBold.Render(acct.Name))
-	usage = strings.TrimPrefix(usage, stDim.Render(" │ "))
+	usage = strings.TrimPrefix(usage, stDim.Render(" · "))
 	if usage == "" {
 		success("%s works", name(acct.Name))
 	} else {

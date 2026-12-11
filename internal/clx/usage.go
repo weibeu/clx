@@ -155,7 +155,7 @@ const errLimitReached = "usage limit reached"
 func friendlyError(code, text, acct string) string {
 	switch code {
 	case "oauth_org_not_allowed":
-		return "subscription unavailable (payment past due?)"
+		return "subscription unavailable (billing?)"
 	case "authentication_failed", "invalid_token", "oauth_token_invalid":
 		return "token rejected; run: clx add " + acct
 	case "rate_limit":
@@ -166,7 +166,7 @@ func friendlyError(code, text, acct string) string {
 	low := strings.ToLower(text)
 	switch {
 	case strings.Contains(low, "payment") || strings.Contains(low, "subscription"):
-		return "subscription unavailable (payment past due?)"
+		return "subscription unavailable (billing?)"
 	case strings.Contains(low, "401") || strings.Contains(low, "invalid") && strings.Contains(low, "token"):
 		return "token rejected; run: clx add " + acct
 	case strings.Contains(low, "limit"):

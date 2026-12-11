@@ -55,11 +55,18 @@ func leftStyle(left float64) lipgloss.Style {
 	}
 }
 
-// meter draws a small bar of how much is left, e.g. ▰▰▰▰▱▱.
+// Bar glyphs are box-drawing characters, which every monospace font has, so
+// bars keep their width in any terminal.
+const (
+	barFull  = "━"
+	barEmpty = "─"
+)
+
+// meter draws a small bar of how much is left, e.g. ━━━━━━────.
 func meter(left float64, width int) string {
 	filled := int(math.Round(left / 100 * float64(width)))
 	filled = max(0, min(width, filled))
-	return leftStyle(left).Render(strings.Repeat("▰", filled)) + stDim.Render(strings.Repeat("▱", width-filled))
+	return leftStyle(left).Render(strings.Repeat(barFull, filled)) + stDim.Render(strings.Repeat(barEmpty, width-filled))
 }
 
 // fmtWhen formats a coming reset time as briefly as is unambiguous:

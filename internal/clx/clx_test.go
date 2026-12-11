@@ -3,11 +3,13 @@ package clx
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/tidwall/gjson"
 )
 
@@ -105,13 +107,15 @@ func TestStateOf(t *testing.T) {
 
 func TestStatusLine(t *testing.T) {
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.Local)
-	w := map[string]window{
+	usable := map[string]window{
 		"five_hour": {Used: f(23.4), ResetsAt: now.Add(3 * time.Hour).Unix()},
-		"seven_day": {Used: f(100), ResetsAt: now.Add(3 * 24 * time.Hour).Unix(), Status: "rejected"},
+		"seven_day": {Used: f(45), ResetsAt: now.Add(3 * 24 * time.Hour).Unix()},
 	}
-	got := statusLine("work2", w, now, false)
-	want := "work2 │ 5h 76% left · 13:00 │ 7d limit reached, back Mon 10:00"
-	if got != want {
+	if got, want := statusLine("work", usable, now, false), "work · 55% left · refills in 3d 0h"; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	out := map[string]window{"five_hour": {Used: f(100), ResetsAt: now.Add(80 * time.Minute).Unix(), Status: "rejected"}}
+	if got, want := statusLine("side", out, now, false), "side · out · back in 1h 20m"; got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 	if got := statusLine("main", nil, now, false); got != "main" {
@@ -169,7 +173,7 @@ func TestSaveUsageMerges(t *testing.T) {
 
 func TestFriendlyError(t *testing.T) {
 	cases := map[[2]string]string{
-		{"oauth_org_not_allowed", ""}:                         "subscription unavailable (payment past due?)",
+		{"oauth_org_not_allowed", ""}:                         "subscription unavailable (billing?)",
 		{"", "API Error: 401 OAuth access token is invalid."}: "token rejected; run: clx add w",
 		{"rate_limit", ""}:                                    errLimitReached,
 		{"", "something odd happened\nmore"}:                  "something odd happened",
@@ -319,3 +323,73 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestLsSectionsAndOrder(t *testing.T) {
+	setup(t)
+	now := time.Now()
+	in := func(d time.Duration) int64 { return now.Add(d).Unix() }
+	row := func(n string, u *snapshot) lsRow {
+		return lsRow{Account: account{Name: n, Expires: now.Add(300 * 24 * time.Hour)}, Usage: u}
+	}
+	rows := []lsRow{
+		row("broken", &snapshot{At: now.Unix(), Error: "token rejected; run: clx add broken"}),
+		row("later", &snapshot{At: now.Unix(), Windows: map[string]window{"seven_day": {Used: f(100), ResetsAt: in(72 * time.Hour), Status: "rejected"}}}),
+		row("low", &snapshot{At: now.Unix(), Windows: map[string]window{"seven_day": {Used: f(80), ResetsAt: in(10 * time.Hour)}}}),
+		row("unknown", nil),
+		row("sooner", &snapshot{At: now.Unix(), Windows: map[string]window{"five_hour": {Used: f(100), ResetsAt: in(2 * time.Hour), Status: "rejected"}}}),
+		row("high", &snapshot{At: now.Unix(), Windows: map[string]window{"five_hour": {Used: f(10), ResetsAt: in(3 * time.Hour)}, "seven_day": {Used: f(30), ResetsAt: in(90 * time.Hour)}}}),
+	}
+	sortByRoom(rows, now)
+	var order []string
+	for _, r := range rows {
+		order = append(order, r.Account.Name)
+	}
+	if want := []string{"high", "low", "sooner", "later", "unknown", "broken"}; !slices.Equal(order, want) {
+		t.Errorf("order = %v, want %v", order, want)
+	}
+
+	for _, width := range []int{0, 80, 140} {
+		out := renderLs(rows, now, width)
+		plain := ansiRE.ReplaceAllString(out, "")
+		for _, want := range []string{"back in 1h 59m", "not checked yet", "token rejected", "Best now: high (70% left)", "First back: sooner, in 1h 59m"} {
+			if !strings.Contains(plain, want) {
+				t.Errorf("width %d: missing %q in\n%s", width, want, plain)
+			}
+		}
+		var seen []string
+		for _, line := range strings.Split(plain, "\n") {
+			for _, n := range []string{"high", "low", "unknown", "sooner", "later", "broken"} {
+				if f := strings.Fields(line); len(f) > 0 && f[0] == n {
+					seen = append(seen, n)
+				}
+			}
+		}
+		if want := []string{"high", "low", "sooner", "later", "unknown", "broken"}; !slices.Equal(seen, want) {
+			t.Errorf("width %d: rows %v, want %v", width, seen, want)
+		}
+		if width > 0 {
+			for _, line := range strings.Split(plain, "\n") {
+				if w := lipglossWidth(line); w > width {
+					t.Errorf("width %d: line is %d wide: %q", width, w, line)
+				}
+			}
+		}
+		if strings.Contains(plain, "…") {
+			t.Errorf("width %d: something was truncated:\n%s", width, plain)
+		}
+	}
+}
+
+func TestFmtIn(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		30 * time.Second: "now", 35 * time.Minute: "35m", 4*time.Hour + 10*time.Minute: "4h 10m", 51 * time.Hour: "2d 3h",
+	} {
+		if got := fmtIn(d); got != want {
+			t.Errorf("fmtIn(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func lipglossWidth(s string) int { return lipgloss.Width(s) }

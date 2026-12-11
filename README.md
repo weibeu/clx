@@ -39,29 +39,24 @@ stored in the macOS Keychain.
 
 ## See what each account has left
 
-```
-$ clx ls
+<img src="docs/ls.svg" alt="clx ls: each account with how much usage it has left and when it refills or is back" width="686">
 
-ACCOUNT      5-HOUR LEFT                 WEEKLY LEFT                     UPDATED    NOTES
-──────────────────────────────────────────────────────────────────────────────────────────────
-  main       —                            82%  ▰▰▰▰▰▱  Tue 17:30         2m ago     default
-▸ work        24%  ▰▱▱▱▱▱  14:30           61%  ▰▰▰▰▱▱  Sat 09:00         just now   ● 2 sessions
-  personal   limit until 11:40    60%  ▰▰▰▰▱▱  Sun 17:30         1h ago
-  side       —                           limit until Mon 19:30   just now
-
-  ▸ this session · main is your /login (you@example.com)
-  Most room left: main. Switch a session with ! clx use main
-```
+- **LEFT** is what the account can still use: the lower of its 5-hour and
+  weekly limits.
+- **NEXT** says when that goes up, or, for an account that is out, when it
+  is back.
+- Accounts with the most left come first. Used-up ones follow, soonest back
+  first.
 
 Running sessions keep these numbers current through the status line, at no
 cost. `clx ls -r` checks every account now by sending one tiny request on
-each, about $0.001 of that plan's usage. `clx ls --json` prints the same data
-for scripts.
+each, about $0.001 of that plan's usage. `clx ls --json` prints the full
+detail, including each limit, for scripts.
 
-The status line shows the same thing for the session it's in:
+The status line shows the same for the session it's in:
 
 ```
-work │ 5h 24% left · 14:30 │ 7d 61% left · Sat 09:00
+work · 55% left · refills in 1h 49m
 ```
 
 ## Commands
@@ -134,6 +129,7 @@ Built with [Cobra](https://github.com/spf13/cobra) and Charm's
 ```sh
 go test ./...      # unit tests
 tests/run.sh       # end-to-end, against a fake claude and a fake Keychain
+docs/demo.sh       # clx ls with made-up accounts (--shots redraws docs/ls.svg)
 ```
 
 ## Uninstall
