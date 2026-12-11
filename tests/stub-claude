@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
-# Fake `claude` for tests. Logs how it was started, then follows the next line
-# of $STUB_DIR/actions: "exit" or "switch <account> <session-id>".
+# Fake `claude` for the end-to-end tests. It logs how it was started, then:
+#   --help                        prints a help text like Claude Code's
+#   -p … --output-format stream-json
+#                                 answers a usage check from $STUB_DIR/rl-<account>.json,
+#                                 or fails like an account with a billing problem
+#   anything else                 follows the next line of $STUB_DIR/actions:
+#     exit                        exit 0
+#     switch <account> <sid>      report <sid> to the hook, run `clx use <account>`,
+#                                 then wait to be stopped
+#     statusline <json>           pipe <json> to `clx statusline`, log what it prints
 if [[ ${1:-} == --help ]]; then
 	cat <<'H'
 Usage: claude [options] [command] [prompt]
@@ -11,6 +19,7 @@ Options:
   -c, --continue                        Continue the most recent conversation
                                         --resume <session-id>, continues that
   -d, --debug [filter]                  Enable debug mode
+  --dangerously-skip-permissions        Bypass all permission checks
   --fork-session                        When resuming, create a new session ID
   --model <model>                       Model for the current session
   -p, --print                           Print response and exit
@@ -25,29 +34,40 @@ Commands:
 H
 	exit 0
 fi
-tok=
-if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:-} ]]; then
-	IFS= read -r tok <&"$CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" || true
+
+# One write per line: parallel usage checks log at the same time.
+line=$(printf 'account=%s inst=%s envtok=%s args=' "${CLX_ACCOUNT:-}" "${CLX_INSTANCE:+set}" "${CLAUDE_CODE_OAUTH_TOKEN:-}"; printf '[%s]' "$@")
+printf '%s\n' "$line" >>"$STUB_DIR/log"
+
+if [[ " $* " == *" --output-format stream-json "* ]]; then
+	rl=$STUB_DIR/rl-${CLX_ACCOUNT:-main}.json
+	if [[ -f $rl ]]; then
+		printf '{"type":"system","subtype":"init"}\n'
+		printf '{"type":"rate_limit_event","rate_limit_info":%s}\n' "$(cat "$rl")"
+		printf '{"type":"result","is_error":false,"result":"OK"}\n'
+		exit 0
+	fi
+	printf '{"type":"assistant","error":"oauth_org_not_allowed","message":{"content":[]}}\n'
+	printf '{"type":"result","is_error":true,"result":"Claude Code cannot use your subscription"}\n'
+	exit 1
 fi
-{
-	printf 'account=%s fd=%s envtok=%s tok=%s args=' "${CLX_ACCOUNT:-}" \
-		"${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:-}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" "$tok"
-	printf '[%s]' "$@"
-	echo
-} >>"$STUB_DIR/log"
 
 action=$(head -n1 "$STUB_DIR/actions" 2>/dev/null)
 sed -i '' 1d "$STUB_DIR/actions" 2>/dev/null || true
-set -- $action
-case ${1:-exit} in
+read -r verb arg1 arg2 <<<"$action"
+case ${verb:-exit} in
 switch)
 	trap 'echo "got TERM" >>"$STUB_DIR/log"; exit 143' TERM
-	printf '{"session_id":"%s","transcript_path":"/x/%s.jsonl","source":"startup"}' "$3" "$3" |
+	printf '{"session_id":"%s","transcript_path":"/x/%s.jsonl","source":"startup"}' "$arg2" "$arg2" |
 		"$CLX" hook session-start
-	"$CLX" use "$2" 2>>"$STUB_DIR/log"
+	"$CLX" use "$arg1" 2>>"$STUB_DIR/log"
 	sleep 5 &
 	wait
 	echo "not killed" >>"$STUB_DIR/log"
+	exit 0
+	;;
+statusline)
+	echo "statusline: $(printf '%s' "$arg1" | NO_COLOR=1 "$CLX" statusline)" >>"$STUB_DIR/log"
 	exit 0
 	;;
 *) exit 0 ;;

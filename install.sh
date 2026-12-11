@@ -1,24 +1,37 @@
 #!/usr/bin/env bash
-# Install clx: symlink it into ~/.local/bin and add its SessionStart hook.
+# Build clx, install it to ~/.local/bin, and add its hook and status line to
+# Claude Code's settings. Safe to run again to upgrade.
 set -euo pipefail
-src=$(cd "$(dirname "$0")" && pwd)/bin/clx
-dest=${CLX_INSTALL_DIR:-$HOME/.local/bin}/clx
+cd "$(dirname "$0")"
 
-command -v jq >/dev/null || { echo "install.sh: jq is required" >&2; exit 1; }
-command -v claude >/dev/null || echo "install.sh: warning: claude not found on PATH" >&2
+dest_dir=${CLX_INSTALL_DIR:-$HOME/.local/bin}
+dest=$dest_dir/clx
 
-mkdir -p "$(dirname "$dest")"
-if [[ -e $dest && ! -L $dest ]]; then
-	echo "install.sh: $dest exists and is not a symlink; not overwriting" >&2
-	exit 1
+say() { printf '› %s\n' "$*" >&2; }
+die() { printf '✗ %s\n' "$*" >&2; exit 1; }
+
+command -v go >/dev/null || die "Go is required: brew install go"
+command -v claude >/dev/null || say "warning: claude is not on PATH"
+
+# Refuse to replace an unrelated program called clx.
+if [[ -f $dest && ! -L $dest ]] && ! "$dest" --version 2>/dev/null | grep -q '^clx '; then
+	die "$dest exists and is not clx; not replacing it"
 fi
-ln -sfn "$src" "$dest"
-echo "install.sh: linked $dest -> $src"
-case ":$PATH:" in *":$(dirname "$dest"):"*) ;; *) echo "install.sh: add $(dirname "$dest") to your PATH" >&2 ;; esac
+
+version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+mkdir -p "$dest_dir"
+tmp=$(mktemp "$dest_dir/.clx.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+say "building clx $version"
+go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$tmp" ./cmd/clx
+chmod 755 "$tmp"
+mv -f "$tmp" "$dest" # mv replaces an old symlink instead of writing through it
+say "installed $dest"
+case ":$PATH:" in *":$dest_dir:"*) ;; *) say "add $dest_dir to your PATH" ;; esac
 
 hook_bin=$dest
 [[ $dest == "$HOME/.local/bin/clx" ]] && hook_bin='$HOME/.local/bin/clx' # expanded when the hook runs
 CLX_HOOK_BIN=$hook_bin "$dest" install-hook
 CLX_HOOK_BIN=$hook_bin "$dest" install-statusline ||
-	echo "install.sh: kept your existing status line; 'clx install-statusline --force' replaces it" >&2
-echo "install.sh: done. Add accounts with: clx add <name>"
+	say "kept your existing status line; 'clx install-statusline --force' replaces it"
+say "done. Add accounts with: clx add <name>"
