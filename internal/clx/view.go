@@ -259,7 +259,7 @@ func renderLs(rows []lsRow, now time.Time, width int) string {
 	}
 	unchecked := !slices.ContainsFunc(rows, func(r lsRow) bool { return r.Usage != nil })
 	if unchecked && len(rows) > 0 {
-		b.WriteString(stDim.Render("No usage figures yet. Check every account with ") + code("clx ls -r") + "\n")
+		b.WriteString(stDim.Render("No usage figures yet. Run ") + code("clx ls") + stDim.Render(" without --cached to check every account.") + "\n")
 	}
 	return b.String()
 }

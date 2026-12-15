@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"golang.org/x/term"
 )
 
 // The palette is the terminal's own 16 ANSI colors, so clx follows the
@@ -98,8 +99,6 @@ func fmtAgo(t, now time.Time) string {
 	}
 }
 
-// isTerminal reports whether f is an interactive terminal.
-func isTerminal(f *os.File) bool {
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
-}
+// isTerminal reports whether f is an interactive terminal. (A character
+// device is not enough: /dev/null is one too.)
+func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }

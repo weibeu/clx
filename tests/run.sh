@@ -49,7 +49,9 @@ seed beta "$TOK_B" 5
 echo '{"oauthAccount":{"emailAddress":"me@example.com"}}' >"$CLX_CLAUDE_JSON"
 
 echo "accounts"
-out=$("$CLX" ls 2>&1)
+reset_run
+out=$("$CLX" ls --cached 2>&1)
+check "ls --cached sends no requests" test ! -s "$STUB_DIR/log"
 check "ls lists every account" grep -qE 'main .* alpha|alpha' <<<"$out"
 check "ls marks the default" grep -qE 'main .*default' <<<"$out"
 check "ls warns about a token close to expiry" grep -qE 'beta .*token expires in [45]d' <<<"$out"
@@ -113,14 +115,17 @@ check "status line survives bad input" test "$(echo 'not json' | "$CLX" statusli
 echo "usage check"
 reset_run
 echo '{"status":"allowed","overageStatus":"rejected","unifiedWindows":{"seven_day":{"utilization":0.39,"resetsAt":4102444800,"status":"allowed"}}}' >"$STUB_DIR/rl-alpha.json"
-out=$(CLX_INSTANCE=$STUB_DIR/state/run/whatever "$CLX" ls -r 2>&1)
-check "ls -r checks every account" test "$(grep -c 'stream-json' "$STUB_DIR/log")" = 3
+out=$(CLX_INSTANCE=$STUB_DIR/state/run/whatever "$CLX" ls 2>&1)
+check "ls checks every account" test "$(grep -c 'stream-json' "$STUB_DIR/log")" = 3
 check "checks never carry the session's instance" bash -c '! grep "stream-json" "$STUB_DIR/log" | grep -q "inst=set"'
 check "checks use each account's own token" grep -qF "account=beta inst= envtok=$TOK_B args=[-p]" "$STUB_DIR/log"
 check "ls shows what is left" grep -qE 'alpha .* 61%' <<<"$out"
 check "ls shows a failed check" grep -qE 'main .*subscription unavailable' <<<"$out"
 check "ls suggests the account with most usage left" grep -qF 'Best now: alpha (61% left)' <<<"$out"
-json=$("$CLX" ls --json)
+reset_run
+"$CLX" ls -r beta >/dev/null 2>&1
+check "the old -r flag still works, and names pick accounts" test "$(grep -c 'stream-json' "$STUB_DIR/log")" = 1
+json=$("$CLX" ls --cached --json)
 check "ls --json is valid and carries what is left" jq -e '.[] | select(.account == "alpha") | .windows.seven_day.left_percent == 61' <<<"$json"
 check "ls --json carries errors" jq -e '.[] | select(.account == "main") | .error | test("subscription")' <<<"$json"
 

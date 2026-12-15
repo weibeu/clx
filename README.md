@@ -48,10 +48,11 @@ stored in the macOS Keychain.
 - Accounts with the most left come first. Used-up ones follow, soonest back
   first.
 
-Running sessions keep these numbers current through the status line, at no
-cost. `clx ls -r` checks every account now by sending one tiny request on
-each, about $0.001 of that plan's usage. `clx ls --json` prints the full
-detail, including each limit, for scripts.
+Every `clx ls` checks each account now, in parallel, with one tiny request:
+about $0.001 of that plan's usage, and a few seconds in all. `clx ls --cached`
+skips the checks and shows the last known figures instantly; running
+sessions keep those current through the status line. `clx ls --json` prints
+the full detail, including each limit, for scripts.
 
 The status line shows the same for the session it's in:
 
@@ -67,7 +68,7 @@ clx [-A <account>] [claude options]   start Claude Code
 ! clx next                            move this session to the next account
 ! clx which                           show this session's account
 
-clx ls [-r] [--json]                  accounts and how much each has left
+clx ls [--cached] [--json]            accounts and how much each has left
 clx add <name>                        add an account
 clx remove <name>                     delete an account's token (alias: rm)
 clx test [<name>]                     check an account works

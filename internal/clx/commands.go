@@ -88,8 +88,8 @@ clx -A work --dangerously-skip-permissions
 # Inside a session: continue this conversation on work
 ! clx use work
 
-# See how much usage each account has left (-r checks them now)
-clx ls -r`,
+# See how much usage each account has left
+clx ls`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -213,27 +213,26 @@ func cmdWhich() *cobra.Command {
 // --------------------------------------------------------------- accounts --
 
 func cmdLs() *cobra.Command {
-	var refresh, asJSON bool
+	var cached, legacyRefresh, asJSON bool
 	c := &cobra.Command{
 		Use:     "ls [account…]",
 		Aliases: []string{"list", "usage"},
 		Short:   "Accounts and how much usage each has left",
-		Long: `List your accounts with how much of the 5-hour and weekly limits each has
-left, which accounts are out of usage and when each is back, and which
-accounts running sessions use.
+		Long: `List your accounts with how much usage each has left, which accounts are
+out of usage and when each is back, and which accounts running sessions use.
 
-Running sessions keep these numbers current through the status line. With
---refresh, clx checks every account now by sending one tiny request on each
-(about $0.001 of that plan's usage).`,
+Every run checks each account now, in parallel, with one tiny request
+(about $0.001 of that plan's usage). --cached skips the checks and shows the
+figures from the last check or from running sessions' status lines.`,
 		GroupID:           "accounts",
 		ValidArgsFunction: accountNames,
 		RunE: func(_ *cobra.Command, args []string) error {
-			if refresh {
+			if !cached {
 				accts, err := selectAccounts(args)
 				if err != nil {
 					return err
 				}
-				if err := withSpinner(fmt.Sprintf("Checking %s (one tiny request each)…", plural(len(accts), "account")), func() { checkAll(accts) }); err != nil {
+				if err := withSpinner(fmt.Sprintf("Checking %s…", plural(len(accts), "account")), func() { checkAll(accts) }); err != nil {
 					return err
 				}
 			}
@@ -259,8 +258,11 @@ Running sessions keep these numbers current through the status line. With
 			return nil
 		},
 	}
-	c.Flags().BoolVarP(&refresh, "refresh", "r", false, "check every account now (one tiny request each)")
+	c.Flags().BoolVarP(&cached, "cached", "c", false, "show the last known figures; send no requests")
 	c.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	// -r used to turn checking on; checking is now the default.
+	c.Flags().BoolVarP(&legacyRefresh, "refresh", "r", false, "")
+	_ = c.Flags().MarkHidden("refresh")
 	return c
 }
 
