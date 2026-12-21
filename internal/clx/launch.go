@@ -164,7 +164,7 @@ func launch(args []string) int {
 		break
 	}
 	if acctName == bestKeyword {
-		best, err := pickBest("")
+		best, err := pickBest("", false)
 		if err != nil {
 			fail("%v", err)
 			return 1
@@ -217,9 +217,16 @@ func launch(args []string) int {
 		}
 		restoreTerminal()
 		current = relaunchArgs(helpSpec(), orig)
+		auto := readLine(filepath.Join(inst, "continue"))
+		os.Remove(filepath.Join(inst, "continue"))
 		if sid := readLine(filepath.Join(inst, "session")); uuidRE.MatchString(sid) {
 			current = append(current, "--resume", sid)
-			success("Now on %s, resuming the same conversation", name(acct.Name))
+			if auto != "" { // switched by itself: tell the user, and Claude to go on
+				warn("Auto-switch: %s", auto)
+				current = append(current, continuePrompt)
+			} else {
+				success("Now on %s, resuming the same conversation", name(acct.Name))
+			}
 		} else {
 			current = append(current, "--continue")
 			warn("Now on %s, but the session id is unknown, so continuing the latest session here", name(acct.Name))

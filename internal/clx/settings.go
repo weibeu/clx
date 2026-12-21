@@ -18,18 +18,33 @@ import (
 // settings.json is edited in place: only the changed key is touched, key
 // order is kept, and the file is re-indented the way Claude Code writes it.
 
-// hookCommand and statuslineCommand are the exact entries clx manages. They
-// match the shell version of clx, so installing again is a no-op.
-func hookCommand() string {
-	return fmt.Sprintf(`[ -n "${CLX_INSTANCE:-}" ] && "%s" hook session-start 2>/dev/null; exit 0`, cfg.HookBin)
+// managedHook is one hook entry clx keeps in settings.json. Commands match
+// the shell version of clx, so installing again is a no-op.
+type managedHook struct {
+	Event   string
+	Matcher string
+	Arg     string // what `clx hook` is called with
+	Timeout int
+}
+
+// quotaErrors are the StopFailure errors after which another account helps.
+const quotaErrors = "rate_limit|oauth_org_not_allowed|account_on_hold|billing_error|authentication_failed"
+
+var managedHooks = []managedHook{
+	{Event: "SessionStart", Arg: "session-start", Timeout: 5},
+	{Event: "StopFailure", Matcher: quotaErrors, Arg: "stop-failure", Timeout: 10},
+}
+
+func (h managedHook) command() string {
+	return fmt.Sprintf(`[ -n "${CLX_INSTANCE:-}" ] && "%s" hook %s 2>/dev/null; exit 0`, cfg.HookBin, h.Arg)
+}
+
+func (h managedHook) owns(cmd string) bool {
+	return strings.Contains(cmd, "clx") && strings.Contains(cmd, "hook "+h.Arg)
 }
 
 func statuslineCommand() string {
 	return fmt.Sprintf(`"%s" statusline 2>/dev/null`, cfg.HookBin)
-}
-
-func isOurHook(cmd string) bool {
-	return strings.Contains(cmd, "hook session-start") && strings.Contains(cmd, "clx")
 }
 
 func isOurStatusline(cmd string) bool {
@@ -79,17 +94,17 @@ func pruneBackups(keep int) {
 	}
 }
 
-// sessionStartWithout returns hooks.SessionStart minus clx's own entries,
+// groupsWithout returns hooks.<event> minus clx's own entries for it,
 // keeping every other group byte for byte.
-func sessionStartWithout(b []byte) (groups []string) {
-	gjson.GetBytes(b, "hooks.SessionStart").ForEach(func(_, group gjson.Result) bool {
+func groupsWithout(b []byte, h managedHook) (groups []string) {
+	gjson.GetBytes(b, "hooks."+h.Event).ForEach(func(_, group gjson.Result) bool {
 		var kept []string
 		removed := false
-		group.Get("hooks").ForEach(func(_, h gjson.Result) bool {
-			if isOurHook(h.Get("command").String()) {
+		group.Get("hooks").ForEach(func(_, hk gjson.Result) bool {
+			if h.owns(hk.Get("command").String()) {
 				removed = true
 			} else {
-				kept = append(kept, h.Raw)
+				kept = append(kept, hk.Raw)
 			}
 			return true
 		})
@@ -105,32 +120,50 @@ func sessionStartWithout(b []byte) (groups []string) {
 	return groups
 }
 
-// installHook adds the SessionStart hook. It reports whether it changed
-// anything.
+// hookState reports whether h is installed exactly as clx wants it, and
+// whether any entry of clx's for it is there at all.
+func hookState(b []byte, h managedHook) (exact, any bool) {
+	gjson.GetBytes(b, "hooks."+h.Event).ForEach(func(_, group gjson.Result) bool {
+		group.Get("hooks").ForEach(func(_, hk gjson.Result) bool {
+			cmd := hk.Get("command").String()
+			if h.owns(cmd) {
+				any = true
+				exact = exact || (cmd == h.command() && group.Get("matcher").String() == h.Matcher)
+			}
+			return true
+		})
+		return true
+	})
+	return exact, any
+}
+
+// installHook adds clx's hooks. It reports whether it changed anything.
 func installHook() (bool, error) {
 	b, err := readSettings()
 	if err != nil {
 		return false, err
 	}
-	want := hookCommand()
-	present := false
-	gjson.GetBytes(b, "hooks.SessionStart.#.hooks.#.command").ForEach(func(_, cmds gjson.Result) bool {
-		cmds.ForEach(func(_, c gjson.Result) bool {
-			present = present || c.String() == want
-			return true
-		})
-		return true
-	})
-	if present {
+	changed := false
+	for _, h := range managedHooks {
+		if exact, _ := hookState(b, h); exact {
+			continue
+		}
+		cmd, _ := json.Marshal(h.command())
+		entry := fmt.Sprintf(`{"hooks":[{"type":"command","command":%s,"timeout":%d}]}`, cmd, h.Timeout)
+		if h.Matcher != "" {
+			m, _ := json.Marshal(h.Matcher)
+			entry = fmt.Sprintf(`{"matcher":%s,"hooks":[{"type":"command","command":%s,"timeout":%d}]}`, m, cmd, h.Timeout)
+		}
+		groups := append(groupsWithout(b, h), entry)
+		if b, err = sjson.SetRawBytes(b, "hooks."+h.Event, []byte("["+strings.Join(groups, ",")+"]")); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if !changed {
 		return false, nil
 	}
-	cmd, _ := json.Marshal(want)
-	groups := append(sessionStartWithout(b), fmt.Sprintf(`{"hooks":[{"type":"command","command":%s,"timeout":5}]}`, cmd))
-	out, err := sjson.SetRawBytes(b, "hooks.SessionStart", []byte("["+strings.Join(groups, ",")+"]"))
-	if err != nil {
-		return false, err
-	}
-	return true, writeSettings(out)
+	return true, writeSettings(b)
 }
 
 func uninstallHook() (bool, error) {
@@ -138,31 +171,31 @@ func uninstallHook() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	found := false
-	gjson.GetBytes(b, "hooks.SessionStart.#.hooks.#.command").ForEach(func(_, cmds gjson.Result) bool {
-		cmds.ForEach(func(_, c gjson.Result) bool {
-			found = found || isOurHook(c.String())
-			return true
-		})
-		return true
-	})
-	if !found {
+	changed := false
+	for _, h := range managedHooks {
+		if _, any := hookState(b, h); !any {
+			continue
+		}
+		groups := groupsWithout(b, h)
+		if len(groups) == 0 {
+			b, err = sjson.DeleteBytes(b, "hooks."+h.Event)
+		} else {
+			b, err = sjson.SetRawBytes(b, "hooks."+h.Event, []byte("["+strings.Join(groups, ",")+"]"))
+		}
+		if err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if !changed {
 		return false, nil
 	}
-	groups := sessionStartWithout(b)
-	var out []byte
-	if len(groups) == 0 {
-		out, err = sjson.DeleteBytes(b, "hooks.SessionStart")
-		if err == nil && strings.TrimSpace(gjson.GetBytes(out, "hooks").Raw) == "{}" {
-			out, err = sjson.DeleteBytes(out, "hooks")
+	if h := gjson.GetBytes(b, "hooks"); h.IsObject() && len(h.Map()) == 0 {
+		if b, err = sjson.DeleteBytes(b, "hooks"); err != nil {
+			return false, err
 		}
-	} else {
-		out, err = sjson.SetRawBytes(b, "hooks.SessionStart", []byte("["+strings.Join(groups, ",")+"]"))
 	}
-	if err != nil {
-		return false, err
-	}
-	return true, writeSettings(out)
+	return true, writeSettings(b)
 }
 
 var errOtherStatusline = errors.New("settings.json already has a status line")

@@ -9,6 +9,8 @@
 #     switch <account> <sid>      report <sid> to the hook, run `clx use <account>`,
 #                                 then wait to be stopped
 #     statusline <json>           pipe <json> to `clx statusline`, log what it prints
+#     fail <error> <sid> <secs>   report <sid>, fire the StopFailure hook with
+#                                 <error>, then wait up to <secs> to be stopped
 if [[ ${1:-} == --help ]]; then
 	cat <<'H'
 Usage: claude [options] [command] [prompt]
@@ -54,7 +56,7 @@ fi
 
 action=$(head -n1 "$STUB_DIR/actions" 2>/dev/null)
 sed -i '' 1d "$STUB_DIR/actions" 2>/dev/null || true
-read -r verb arg1 arg2 <<<"$action"
+read -r verb arg1 arg2 arg3 <<<"$action"
 case ${verb:-exit} in
 switch)
 	trap 'echo "got TERM" >>"$STUB_DIR/log"; exit 143' TERM
@@ -62,6 +64,17 @@ switch)
 		"$CLX" hook session-start
 	"$CLX" use "$arg1" 2>>"$STUB_DIR/log"
 	sleep 5 &
+	wait
+	echo "not killed" >>"$STUB_DIR/log"
+	exit 0
+	;;
+fail) # fail <error> <session-id> <seconds to wait>: a turn ends on an API error
+	trap 'echo "got TERM" >>"$STUB_DIR/log"; exit 143' TERM
+	printf '{"session_id":"%s","transcript_path":"/x/%s.jsonl","source":"startup"}' "$arg2" "$arg2" |
+		"$CLX" hook session-start
+	printf '{"session_id":"%s","hook_event_name":"StopFailure","error":"%s"}' "$arg2" "$arg1" |
+		"$CLX" hook stop-failure
+	sleep "${arg3:-10}" &
 	wait
 	echo "not killed" >>"$STUB_DIR/log"
 	exit 0

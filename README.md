@@ -20,10 +20,10 @@ git clone git@github.com:weibeu/clx.git
 ./clx/install.sh
 ```
 
-This builds `clx` into `~/.local/bin`, then adds a `SessionStart` hook and a
-status line to `~/.claude/settings.json`. The installer backs up
-`settings.json` first, and it won't replace a status line you already have.
-Run it again to upgrade.
+This builds `clx` into `~/.local/bin`, then adds two hooks (`SessionStart`
+and `StopFailure`) and a status line to `~/.claude/settings.json`. The
+installer backs up `settings.json` first, and it won't replace a status line
+you already have. Run it again to upgrade.
 
 ## Add an account
 
@@ -72,8 +72,34 @@ over the time until the weekly reset. Then:
 - An account whose 5-hour limit is nearly used up drops down, since it will
   stop soon.
 
-`clx -A best` starts on the best account, and `! clx use best` (or
-`! clx next`) moves a session to the best other one.
+### Switching accounts
+
+Moving a session costs a cold start: the prompt cache belongs to the old
+account, so the first request on the new one reads the whole conversation
+again at full price. So clx moves a session only to an account with real
+room (25% of its weekly limit, and 30% of its 5-hour limit if it has one),
+and while your session's account still has that much, `clx ls` tells you to
+stay.
+
+- `! clx next` (or `! clx use best`) moves the session to the best account
+  with room. `clx -A best` starts a new session on the best account.
+- When the session's account runs low, the status line names where to go
+  next: `work · 8% left · resets in 1d 0h · next: personal`.
+
+### Auto-switch
+
+Off until you give clx a queue:
+
+```sh
+clx queue personal team     # on a usage limit, move to personal, else team
+clx queue                   # show it, and the last automatic switch
+clx queue off
+```
+
+When a turn stops on a usage limit (or the account's subscription or token
+stops working), clx checks that the limit is real and not a brief rate
+limit, moves the session to the first queued account with room, and tells
+Claude to continue the task. At most 3 automatic switches per 10 minutes.
 
 ### Plan sizes
 
@@ -95,7 +121,8 @@ For accounts other than `main`, clx starts `claude` with that account's token
 in `CLAUDE_CODE_OAUTH_TOKEN`. That variable takes priority over the Keychain
 login. Usage counts against the account's plan, not API pricing.
 
-The hook records the current session ID for each running clx session.
+The `SessionStart` hook records the current session ID for each running clx
+session. The `StopFailure` hook does nothing unless a queue is set.
 `clx use` stops Claude and starts it again on the new account with
 `--resume <session id>`, keeping your flags. Claude Code reads its login only
 once, when it starts, so a restart is the only way to change the account

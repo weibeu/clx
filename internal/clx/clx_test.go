@@ -499,3 +499,53 @@ func TestFmtIn(t *testing.T) {
 var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func lipglossWidth(s string) int { return lipgloss.Width(s) }
+
+func TestSwitchTarget(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	in := func(d time.Duration) int64 { return now.Add(d).Unix() }
+	row := func(n string, weekUsed, shortUsed float64) lsRow {
+		w := map[string]window{"seven_day": {Used: f(weekUsed), ResetsAt: in(100 * time.Hour)}}
+		if shortUsed >= 0 {
+			w["five_hour"] = window{Used: f(shortUsed), ResetsAt: in(2 * time.Hour)}
+		}
+		return lsRow{Account: account{Name: n}, Usage: &snapshot{Windows: w}, Size: sizeInfo{Size: 1}}
+	}
+	out := row("cur", 100, -1)
+	out.Usage.Windows["seven_day"] = window{Used: f(100), ResetsAt: in(10 * time.Hour), Status: "rejected"}
+	rows := []lsRow{out, row("thin", 78, -1), row("roomy", 40, -1), row("paced", 30, 80)}
+
+	if got, ok := switchTarget(rows, now, "cur", nil); !ok || got.Account.Name != "roomy" {
+		t.Errorf("no queue: %q, want roomy (thin has 22%% < %d%%, paced's 5-hour is low)", got.Account.Name, switchMinLeft)
+	}
+	if got, _ := switchTarget(rows, now, "cur", []string{"paced", "thin", "roomy"}); got.Account.Name != "roomy" {
+		t.Errorf("queue skips accounts without room: got %q", got.Account.Name)
+	}
+	if got, _ := switchTarget(rows, now, "thin", []string{"cur", "thin", "paced", "roomy"}); got.Account.Name != "roomy" {
+		t.Errorf("queue starts after the current account: got %q", got.Account.Name)
+	}
+	if got, ok := switchTarget(rows, now, "cur", []string{"thin"}); !ok || got.Account.Name != "thin" {
+		t.Errorf("with nothing roomy, the one with most left: %q %v", got.Account.Name, ok)
+	}
+	if _, ok := switchTarget([]lsRow{out}, now, "cur", nil); ok {
+		t.Error("nothing usable: no target")
+	}
+}
+
+func TestStopFailureHookInstalled(t *testing.T) {
+	setup(t)
+	_, err := installHook()
+	must(t, err)
+	b, _ := os.ReadFile(cfg.SettingsFile)
+	g := gjson.GetBytes(b, "hooks.StopFailure.0")
+	if g.Get("matcher").String() != quotaErrors || !strings.Contains(g.Get("hooks.0.command").String(), "hook stop-failure") {
+		t.Errorf("StopFailure hook: %s", g.Raw)
+	}
+	if changed, _ := installHook(); changed {
+		t.Error("second install changed the file")
+	}
+	_, err = uninstallHook()
+	must(t, err)
+	if b, _ = os.ReadFile(cfg.SettingsFile); gjson.GetBytes(b, "hooks").Exists() {
+		t.Errorf("uninstall left hooks behind: %s", b)
+	}
+}

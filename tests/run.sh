@@ -150,6 +150,34 @@ echo exit >"$STUB_DIR/actions"
 check "clx -A best starts on the best account" grep -qE '^account=alpha inst=set' "$STUB_DIR/log"
 check "and says which" grep -qF 'Best now: alpha' "$STUB_DIR/err"
 
+echo "auto-switch"
+OUT='{"status":"rejected","unifiedWindows":{"seven_day":{"utilization":1,"resetsAt":4102444800,"status":"rejected"}}}'
+ROOM='{"status":"allowed","unifiedWindows":{"seven_day":{"utilization":0.3,"resetsAt":4102444800,"status":"allowed"}}}'
+"$CLX" install-hook >/dev/null 2>&1
+echo "$OUT" >"$STUB_DIR/rl-alpha.json"
+echo "$ROOM" >"$STUB_DIR/rl-beta.json"
+reset_run
+printf 'fail rate_limit %s 3\n' "$SID1" >"$STUB_DIR/actions"
+"$CLX" -A alpha 2>/dev/null
+check "no queue: a limit does not switch" bash -c '! grep -q "got TERM" "$STUB_DIR/log" && test "$(grep -c "^account=.*inst=set" "$STUB_DIR/log")" = 1'
+"$CLX" queue beta main 2>/dev/null
+check "queue turns auto-switch on" grep -qF "Auto-switching is on: beta → main" <<<"$("$CLX" queue 2>&1)"
+reset_run
+printf 'fail rate_limit %s 10\nexit\n' "$SID1" >"$STUB_DIR/actions"
+"$CLX" -A alpha 2>"$STUB_DIR/err"
+check "a real usage limit switches by itself" grep -q "got TERM" "$STUB_DIR/log"
+check "to the queued account with room, resuming and continuing" grep -qF "account=beta inst=set envtok=$TOK_B args=[--resume][$SID1][$(printf '%s' 'The previous account hit a usage limit, so this session moved to another account. Continue the task where you left off.')]" "$STUB_DIR/log"
+check "and says so" grep -qF "Auto-switch: alpha hit a usage limit; switched to beta (70% left)" "$STUB_DIR/err"
+check "the switch is logged" grep -qF "switched to beta" "$CLX_STATE_DIR/autoswitch.log"
+echo "$ROOM" >"$STUB_DIR/rl-alpha.json"
+reset_run
+printf 'fail rate_limit %s 3\n' "$SID1" >"$STUB_DIR/actions"
+"$CLX" -A alpha 2>/dev/null
+check "a brief rate limit with usage left does not switch" bash -c '! grep -q "got TERM" "$STUB_DIR/log"'
+check "and the log says why" grep -qF "still has usage" "$CLX_STATE_DIR/autoswitch.log"
+"$CLX" queue off 2>/dev/null
+check "queue off turns it off" test ! -e "$CLX_CONFIG_DIR/queue"
+
 echo "hook"
 mkdir -p "$CLX_STATE_DIR/run/fake"
 echo $$ >"$CLX_STATE_DIR/run/fake/pid"

@@ -102,7 +102,7 @@ clx ls`,
 	root.SetHelpCommandGroupID("setup")
 	root.AddCommand(
 		cmdUse(), cmdNext(), cmdWhich(),
-		cmdLs(), cmdPlan(), cmdAdd(), cmdRemove(), cmdTest(), cmdDefault(),
+		cmdLs(), cmdPlan(), cmdQueue(), cmdAdd(), cmdRemove(), cmdTest(), cmdDefault(),
 		cmdCompletion(),
 		cmdInstall("install-hook", "Add the SessionStart hook", func(bool) (bool, error) { return installHook() }),
 		cmdInstall("uninstall-hook", "Remove the SessionStart hook", func(bool) (bool, error) { return uninstallHook() }),
@@ -139,8 +139,10 @@ func cmdUse() *cobra.Command {
 const bestKeyword = "best"
 
 // pickBest checks every account now and returns the best one to use,
-// other than skip.
-func pickBest(skip string) (string, error) {
+// other than skip. For moving a running session (moving), it wants an
+// account with room, since the move costs a cold start; for a new session,
+// the best ranked one.
+func pickBest(skip string, moving bool) (string, error) {
 	accts, err := loadAccounts()
 	if err != nil {
 		return "", err
@@ -153,9 +155,16 @@ func pickBest(skip string) (string, error) {
 		return "", err
 	}
 	now := time.Now()
-	if best, ok := bestRow(rows, now, skip); ok {
+	pick := func() (lsRow, bool) { return bestRow(rows, now, skip) }
+	if moving {
+		pick = func() (lsRow, bool) { return switchTarget(rows, now, skip, nil) }
+	}
+	if best, ok := pick(); ok {
 		st := standingOf(best, now)
 		info("Best now: %s (%.0f%% left, resets in %s)", name(best.Account.Name), st.Left, fmtIn(st.ResetsAt.Sub(now)))
+		if moving && !worthSwitching(st) {
+			warn("No account has %d%%+ left; this one has the most capacity left.", switchMinLeft)
+		}
 		return best.Account.Name, nil
 	}
 	sortByStanding(rows, now)
@@ -174,7 +183,7 @@ func useAccount(target string) error {
 		if inst != "" {
 			skip = readLine(filepath.Join(inst, "account"))
 		}
-		best, err := pickBest(skip)
+		best, err := pickBest(skip, inst != "")
 		if err != nil {
 			return err
 		}
@@ -447,6 +456,70 @@ func showPlans(only []string) error {
 	return nil
 }
 
+func cmdQueue() *cobra.Command {
+	return &cobra.Command{
+		Use:   "queue [account…|off]",
+		Short: "Turn on auto-switching, in this order",
+		Long: `When an account hits its usage limit, or its subscription or token stops
+working, a session can move on by itself: to the next account in this queue
+that has enough room (25% of its weekly limit, and 30% of its 5-hour limit),
+and Claude is told to continue the task. Off until you set a queue.
+
+Switching costs a cold start (the conversation is read again on the new
+account), so clx skips queued accounts that would soon run out too.
+
+  clx queue                    show the queue
+  clx queue work personal      auto-switch, trying work, then personal
+  clx queue off                turn auto-switching off`,
+		GroupID:           "accounts",
+		ValidArgsFunction: accountNames,
+		RunE: func(_ *cobra.Command, args []string) error {
+			if len(args) == 1 && (args[0] == "off" || args[0] == "clear" || args[0] == "none") {
+				if err := saveQueue(nil); err != nil {
+					return err
+				}
+				success("Auto-switching is off")
+				return nil
+			}
+			if len(args) > 0 {
+				var q []string
+				for _, n := range args {
+					if _, err := mustAccount(n); err != nil {
+						return err
+					}
+					if !slices.Contains(q, n) {
+						q = append(q, n)
+					}
+				}
+				if err := saveQueue(q); err != nil {
+					return err
+				}
+				success("Auto-switching is on: %s", strings.Join(q, " → "))
+				hint("Sessions started with clx move to the next of these with enough room when their account runs out.")
+				if exact, _ := hookState(mustSettings(), managedHooks[1]); !exact {
+					warn("The failure hook is not installed, so nothing will switch yet. Run: clx install-hook")
+				}
+				return nil
+			}
+			q := loadQueue()
+			if len(q) == 0 {
+				info("Auto-switching is off. Turn it on with: clx queue <account> <account>…")
+				return nil
+			}
+			info("Auto-switching is on: %s", strings.Join(q, " → "))
+			if last := lastAutoSwitch(); last != "" {
+				hint("Last: %s", last)
+			}
+			return nil
+		},
+	}
+}
+
+func mustSettings() []byte {
+	b, _ := readSettings()
+	return b
+}
+
 func cmdAdd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "add <name>",
@@ -692,7 +765,16 @@ func cmdInstall(use, short string, fn func(force bool) (bool, error)) *cobra.Com
 // compaction. It prints nothing: SessionStart output would enter Claude's
 // context.
 func runHook(args []string) int {
-	if len(args) == 0 || args[0] != "session-start" {
+	if len(args) == 0 {
+		return 0
+	}
+	switch args[0] {
+	case "stop-failure":
+		return runStopFailure()
+	case "auto-switch":
+		return runAutoSwitch(args[1:])
+	case "session-start":
+	default:
 		return 0
 	}
 	inst := os.Getenv("CLX_INSTANCE")
@@ -715,7 +797,15 @@ func runStatusline() int {
 	acct := statuslineAccount()
 	rl := gjson.GetBytes(input, "rate_limits")
 	windows := windowsFromStatusline(rl)
-	fmt.Println(statusLine(acct, windows, time.Now(), os.Getenv("NO_COLOR") == ""))
+	color := os.Getenv("NO_COLOR") == ""
+	line := statusLine(acct, windows, time.Now(), color)
+	if next := suggestNext(acct, windows); next != "" {
+		if color {
+			next = stCyan.Render(next)
+		}
+		line += stDim.Render(" · ") + next
+	}
+	fmt.Println(line)
 
 	// Measure the account's plan size: session cost against the weekly
 	// percent used. Only while this is the account's one running session,
@@ -734,6 +824,31 @@ func runStatusline() int {
 		}
 	}
 	return 0
+}
+
+// suggestNext names, for a status line, the account to move to when this
+// one runs low: the auto-switch target if a queue is set, else the best
+// one with room. From the last known figures; it sends no requests.
+func suggestNext(acct string, windows map[string]window) string {
+	now := time.Now()
+	st := standingOf(lsRow{Usage: &snapshot{Windows: windows}}, now)
+	low := st.Group == groupOut || (st.Group == groupUsable && (st.Left < urgentLeft || (st.Short.Known && st.Short.Left < shortLowLeft)))
+	if !low {
+		return ""
+	}
+	rows, err := gatherRows()
+	if err != nil {
+		return ""
+	}
+	q := loadQueue()
+	target, ok := switchTarget(rows, now, acct, q)
+	if !ok {
+		return ""
+	}
+	if len(q) > 0 {
+		return "auto → " + target.Account.Name
+	}
+	return "next: " + target.Account.Name
 }
 
 func liveSessionsOn(acct string) int {

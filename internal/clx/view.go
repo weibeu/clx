@@ -374,36 +374,63 @@ func renderLs(rows []lsRow, now time.Time, width int) string {
 
 	var b strings.Builder
 	b.WriteString(fit(t, width) + "\n\n")
-	if best, ok := bestRow(rows, now, ""); ok {
-		st := standingOf(best, now)
-		why := fmt.Sprintf("%.0f%% left", st.Left)
-		if best.Size.Source != sizeAssumed {
-			why = fmt.Sprintf("%.0f%% of a %s plan left", st.Left, fmtSize(best.Size.Size))
+	var cur *lsRow
+	for i := range rows {
+		if rows[i].Current {
+			cur = &rows[i]
+		}
+	}
+	curName := ""
+	if cur != nil {
+		curName = cur.Account.Name
+	}
+	// Moving a running session costs a cold start, so it needs an account
+	// with room; a new session can start wherever usage would be lost.
+	best, haveBest := bestRow(rows, now, "")
+	if cur != nil {
+		best, haveBest = switchTarget(rows, now, curName, nil)
+	}
+	why := func(r lsRow) string {
+		st := standingOf(r, now)
+		w := fmt.Sprintf("%.0f%% left", st.Left)
+		if r.Size.Source != sizeAssumed {
+			w = fmt.Sprintf("%.0f%% of a %s plan left", st.Left, fmtSize(r.Size.Size))
 		}
 		if !st.ResetsAt.IsZero() {
-			why += ", resets in " + fmtIn(st.ResetsAt.Sub(now))
+			w += ", resets in " + fmtIn(st.ResetsAt.Sub(now))
 		}
-		line := stDim.Render("Best now: ") + name(best.Account.Name) + stDim.Render(" ("+why+")")
-		if best.Current {
-			line += stDim.Render(" · this session")
-		} else {
-			line += stDim.Render(" · ") + code("! clx use "+best.Account.Name)
+		return w
+	}
+	switch {
+	case cur != nil && roomy(standingOf(*cur, now)):
+		// Switching costs a cold start: stay while there is room.
+		b.WriteString(stDim.Render("This session can stay on ") + name(curName) + stDim.Render(": "+why(*cur)+".") + "\n")
+		if nb, ok := bestRow(rows, now, ""); ok && nb.Account.Name != curName {
+			b.WriteString(stDim.Render("Best for a new session: ") + name(nb.Account.Name) + stDim.Render(" · ") + code("clx -A "+nb.Account.Name) + "\n")
 		}
-		b.WriteString(line + "\n")
-		var also []string
-		for _, u := range urgent {
-			if u.Account.Name != best.Account.Name {
-				ust := standingOf(u, now)
-				also = append(also, fmt.Sprintf("%s (%.0f%%, %s)", u.Account.Name, ust.Left, fmtIn(ust.ResetsAt.Sub(now))))
-			}
+	case haveBest:
+		cmd := "clx -A " + best.Account.Name
+		if cur != nil {
+			cmd = "! clx use " + best.Account.Name
 		}
-		if len(also) > 0 {
-			b.WriteString(stYellow.Render("Also resets within a day with plenty left: ") + strings.Join(also, ", ") + "\n")
+		b.WriteString(stDim.Render("Best now: ") + name(best.Account.Name) + stDim.Render(" ("+why(best)+") · ") + code(cmd) + "\n")
+	}
+	var also []string
+	for _, u := range urgent {
+		if !haveBest || u.Account.Name != best.Account.Name {
+			ust := standingOf(u, now)
+			also = append(also, fmt.Sprintf("%s (%.0f%%, %s)", u.Account.Name, ust.Left, fmtIn(ust.ResetsAt.Sub(now))))
 		}
+	}
+	if len(also) > 0 {
+		b.WriteString(stYellow.Render("Resets within a day with plenty left: ") + strings.Join(also, ", ") + "\n")
 	}
 	if firstBack != nil {
 		st := standingOf(*firstBack, now)
 		b.WriteString(stDim.Render("First back: ") + name(firstBack.Account.Name) + stDim.Render(", in "+fmtIn(st.ResetsAt.Sub(now))+" ("+fmtWhen(st.ResetsAt, now)+")") + "\n")
+	}
+	if q := loadQueue(); len(q) > 0 {
+		b.WriteString(stDim.Render("Auto-switch on a limit: "+strings.Join(q, " → ")) + "\n")
 	}
 	if !slices.ContainsFunc(rows, func(r lsRow) bool { return r.Usage != nil }) && len(rows) > 0 {
 		b.WriteString(stDim.Render("No usage figures yet. Run ") + code("clx ls") + stDim.Render(" without --cached to check every account.") + "\n")
