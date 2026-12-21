@@ -35,7 +35,7 @@ now=$(date +%s)
 at() { echo $((now + $1)); }
 echo '{"oauthAccount":{"emailAddress":"you@example.com"}}' >"$CLX_CLAUDE_JSON"
 
-for a in work personal side client lab; do
+for a in work personal team side client lab; do
 	printf '%s\t%s\t%s\n' "$a" "$now" "$(at $((300 * 86400)))" >>"$CLX_CONFIG_DIR/accounts"
 done
 
@@ -49,6 +49,8 @@ usage work "{\"five_hour\":{\"used\":45,\"resets_at\":$(at 6600)},\"seven_day\":
 usage personal "{\"five_hour\":{\"used\":12,\"resets_at\":$(at 14000)},\"seven_day\":{\"used\":22,\"resets_at\":$(at 420000)}}"
 usage side "{\"five_hour\":{\"used\":100,\"resets_at\":$(at 4800),\"status\":\"rejected\"},\"seven_day\":{\"used\":64,\"resets_at\":$(at 300000)}}"
 usage client "{\"seven_day\":{\"used\":100,\"resets_at\":$(at 191000),\"status\":\"rejected\"}}"
+usage team "{\"seven_day\":{\"used\":55,\"resets_at\":$(at 61000)}}"
+printf 'personal\t1\nwork\t5\nteam\t5\n' >"$CLX_CONFIG_DIR/plans"
 
 # Two running sessions on work; this command runs "inside" one of them.
 for i in 1 2; do
@@ -60,7 +62,7 @@ done
 case $what in
 ls)
 	printf '\033[2m$\033[0m clx ls\n'
-	CLX_INSTANCE=$CLX_STATE_DIR/run/s1 "$clx" ls
+	CLX_INSTANCE=$CLX_STATE_DIR/run/s1 "$clx" ls --cached # made-up figures: never check
 	;;
 statusline)
 	printf '{"rate_limits":{"five_hour":{"used_percentage":45,"resets_at":%s},"seven_day":{"used_percentage":39,"resets_at":%s}}}' \

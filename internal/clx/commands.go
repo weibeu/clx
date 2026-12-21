@@ -102,7 +102,7 @@ clx ls`,
 	root.SetHelpCommandGroupID("setup")
 	root.AddCommand(
 		cmdUse(), cmdNext(), cmdWhich(),
-		cmdLs(), cmdAdd(), cmdRemove(), cmdTest(), cmdDefault(),
+		cmdLs(), cmdPlan(), cmdAdd(), cmdRemove(), cmdTest(), cmdDefault(),
 		cmdCompletion(),
 		cmdInstall("install-hook", "Add the SessionStart hook", func(bool) (bool, error) { return installHook() }),
 		cmdInstall("uninstall-hook", "Remove the SessionStart hook", func(bool) (bool, error) { return uninstallHook() }),
@@ -114,7 +114,7 @@ clx ls`,
 
 func accountNames(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 	accts, _ := loadAccounts()
-	var names []string
+	names := []string{bestKeyword}
 	for _, a := range accts {
 		names = append(names, a.Name)
 	}
@@ -125,7 +125,7 @@ func accountNames(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shell
 
 func cmdUse() *cobra.Command {
 	return &cobra.Command{
-		Use:               "use <account>",
+		Use:               "use <account|best>",
 		Short:             "Move this session to another account",
 		Long:              "Inside a session, `! clx use <account>` moves the conversation to\n<account>: Claude restarts on it and resumes.\n\nOutside a session it sets the account new sessions start on.",
 		GroupID:           "session",
@@ -135,12 +135,55 @@ func cmdUse() *cobra.Command {
 	}
 }
 
+// bestKeyword can stand for an account name: the best one to use now.
+const bestKeyword = "best"
+
+// pickBest checks every account now and returns the best one to use,
+// other than skip.
+func pickBest(skip string) (string, error) {
+	accts, err := loadAccounts()
+	if err != nil {
+		return "", err
+	}
+	if err := withSpinner(fmt.Sprintf("Checking %s to pick the best…", plural(len(accts), "account")), func() { checkAll(accts) }); err != nil {
+		return "", err
+	}
+	rows, err := gatherRows()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	if best, ok := bestRow(rows, now, skip); ok {
+		st := standingOf(best, now)
+		info("Best now: %s (%.0f%% left, resets in %s)", name(best.Account.Name), st.Left, fmtIn(st.ResetsAt.Sub(now)))
+		return best.Account.Name, nil
+	}
+	sortByStanding(rows, now)
+	for _, r := range rows {
+		if st := standingOf(r, now); st.Group == groupOut && r.Account.Name != skip {
+			return "", fmt.Errorf("no other account has usage left; first back: %s, in %s", r.Account.Name, fmtIn(st.ResetsAt.Sub(now)))
+		}
+	}
+	return "", errors.New("no other account has usage left")
+}
+
 func useAccount(target string) error {
+	inst := currentInstance()
+	if target == bestKeyword {
+		skip := ""
+		if inst != "" {
+			skip = readLine(filepath.Join(inst, "account"))
+		}
+		best, err := pickBest(skip)
+		if err != nil {
+			return err
+		}
+		target = best
+	}
 	acct, err := mustAccount(target)
 	if err != nil {
 		return err
 	}
-	inst := currentInstance()
 	if inst == "" {
 		if err := setDefault(acct.Name); err != nil {
 			return err
@@ -171,24 +214,11 @@ func useAccount(target string) error {
 func cmdNext() *cobra.Command {
 	return &cobra.Command{
 		Use:     "next",
-		Short:   "Move this session to the next account",
+		Short:   "Move this session to the best other account",
+		Long:    "Checks every account and moves this session to the best one other than\nthe current one. Same as `clx use best`.",
 		GroupID: "session",
 		Args:    cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			accts, err := loadAccounts()
-			if err != nil {
-				return err
-			}
-			if len(accts) < 2 {
-				return errors.New("only one account is set up; add another with: clx add <name>")
-			}
-			cur := defaultAccount()
-			if inst := currentInstance(); inst != "" {
-				cur = readLine(filepath.Join(inst, "account"))
-			}
-			i := slices.IndexFunc(accts, func(a account) bool { return a.Name == cur })
-			return useAccount(accts[(i+1)%len(accts)].Name)
-		},
+		RunE:    func(*cobra.Command, []string) error { return useAccount(bestKeyword) },
 	}
 }
 
@@ -244,7 +274,7 @@ figures from the last check or from running sessions' status lines.`,
 				rows = slices.DeleteFunc(rows, func(r lsRow) bool { return !slices.Contains(args, r.Account.Name) })
 			}
 			now := time.Now()
-			sortByRoom(rows, now)
+			sortByStanding(rows, now)
 			if asJSON {
 				out := make([]lsJSON, 0, len(rows))
 				for _, r := range rows {
@@ -327,7 +357,7 @@ func testAccount(acct account) error {
 	if u.Error != "" {
 		return fmt.Errorf("account %s: %s", acct.Name, u.Error)
 	}
-	// The status line without its leading account name: "55% left · refills in 4h".
+	// The status line without its leading account name: "55% left · resets in 3d 4h".
 	usage := strings.TrimPrefix(statusLine(acct.Name, u.Windows, time.Now(), true), stBold.Render(acct.Name))
 	usage = strings.TrimPrefix(usage, stDim.Render(" · "))
 	if usage == "" {
@@ -335,6 +365,85 @@ func testAccount(acct account) error {
 	} else {
 		success("%s works: %s", name(acct.Name), usage)
 	}
+	return nil
+}
+
+func cmdPlan() *cobra.Command {
+	return &cobra.Command{
+		Use:   "plan [account] [size|auto]",
+		Short: "Show or set plan sizes",
+		Long: `Accounts can be on plans of different sizes, so 60% left on a big plan is
+more than 60% left on a small one. clx ranks accounts by percent left times
+plan size.
+
+Sizes are relative: give your smallest plan 1 and the others what they are
+worth next to it, e.g. 5 or 20. Without a size, clx uses what it measured
+from your sessions (each reports its cost and the account's weekly percent),
+or else the typical size of your other accounts.
+
+  clx plan                 show every account's size and where it comes from
+  clx plan work 20         work's plan is 20 times the smallest
+  clx plan work auto       forget it; use what clx measures`,
+		GroupID:           "accounts",
+		Args:              cobra.MaximumNArgs(2),
+		ValidArgsFunction: accountNames,
+		RunE: func(_ *cobra.Command, args []string) error {
+			if len(args) == 2 {
+				return setPlan(args[0], args[1])
+			}
+			return showPlans(args)
+		},
+	}
+}
+
+func setPlan(acctName, value string) error {
+	acct, err := mustAccount(acctName)
+	if err != nil {
+		return err
+	}
+	plans := loadPlans()
+	switch v := strings.TrimRight(strings.ToLower(value), "x×"); v {
+	case "auto", "clear", "none":
+		delete(plans, acct.Name)
+		if err := savePlans(plans); err != nil {
+			return err
+		}
+		success("%s's plan size now comes from what clx measures", name(acct.Name))
+		return nil
+	default:
+		size, err := strconv.ParseFloat(v, 64)
+		if err != nil || size <= 0 || size > 1000 {
+			return fmt.Errorf("size must be a number above 0, such as 1, 5 or 20 (or auto); got %q", value)
+		}
+		plans[acct.Name] = size
+		if err := savePlans(plans); err != nil {
+			return err
+		}
+		success("%s is now a %s plan", name(acct.Name), fmtSize(size))
+		return nil
+	}
+}
+
+func showPlans(only []string) error {
+	rows, err := gatherRows()
+	if err != nil {
+		return err
+	}
+	t := lsTable("ACCOUNT", "SIZE", "FROM", "MEASURED")
+	for _, r := range rows {
+		if len(only) > 0 && !slices.Contains(only, r.Account.Name) {
+			continue
+		}
+		from := [...]string{stDim.Render("assumed (typical)"), "measured", stGreen.Render("set")}[r.Size.Source]
+		measured := stDim.Render("not enough sessions yet")
+		if l := loadLearning(r.Account.Name); l.Used >= minLearnedPercent && l.Cost > 0 {
+			measured = fmt.Sprintf("~$%.0f a week at API prices", l.Cost/l.Used*100) + stDim.Render(fmt.Sprintf(" (from %.0f%% seen)", l.Used))
+		} else if l.Used > 0 {
+			measured = stDim.Render(fmt.Sprintf("%.0f%% seen so far; needs %d%%", l.Used, minLearnedPercent))
+		}
+		t.Row(name(r.Account.Name), fmtSize(r.Size.Size), from, measured)
+	}
+	printOut(fit(t, terminalWidth()) + "\n\n" + stDim.Render("Set sizes with ") + code("clx plan <account> <size>") + stDim.Render(" (your smallest plan is 1).") + "\n")
 	return nil
 }
 
@@ -608,6 +717,14 @@ func runStatusline() int {
 	windows := windowsFromStatusline(rl)
 	fmt.Println(statusLine(acct, windows, time.Now(), os.Getenv("NO_COLOR") == ""))
 
+	// Measure the account's plan size: session cost against the weekly
+	// percent used. Only while this is the account's one running session,
+	// so the percent is not also moved by others.
+	if w, ok := windows["seven_day"]; ok && w.Used != nil && liveSessionsOn(acct) <= 1 {
+		_ = learn(acct, gjson.GetBytes(input, "session_id").String(),
+			gjson.GetBytes(input, "cost.total_cost_usd").Float(), *w.Used, w.ResetsAt, time.Now())
+	}
+
 	if len(windows) > 0 {
 		raw := strings.TrimSuffix(usagePath(acct), ".json") + ".raw"
 		if readLine(raw) != rl.Raw { // only write when something changed
@@ -617,6 +734,16 @@ func runStatusline() int {
 		}
 	}
 	return 0
+}
+
+func liveSessionsOn(acct string) int {
+	n := 0
+	for _, a := range liveInstances() {
+		if a == acct {
+			n++
+		}
+	}
+	return n
 }
 
 // statuslineAccount is the account of the session the status line belongs

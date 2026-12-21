@@ -111,15 +111,28 @@ func TestStatusLine(t *testing.T) {
 		"five_hour": {Used: f(23.4), ResetsAt: now.Add(3 * time.Hour).Unix()},
 		"seven_day": {Used: f(45), ResetsAt: now.Add(3 * 24 * time.Hour).Unix()},
 	}
-	if got, want := statusLine("work", usable, now, false), "work · 55% left · refills in 3d 0h"; got != want {
-		t.Errorf("got  %q\nwant %q", got, want)
+	cases := []struct {
+		name    string
+		windows map[string]window
+		want    string
+	}{
+		{"weekly is the budget", usable, "work · 55% left · resets in 3d 0h"},
+		{"resets soon with plenty left", map[string]window{"seven_day": {Used: f(40), ResetsAt: now.Add(10 * time.Hour).Unix()}}, "work · 60% left · resets in 10h 0m · use first"},
+		{"5-hour nearly used up", map[string]window{
+			"five_hour": {Used: f(92), ResetsAt: now.Add(time.Hour).Unix()},
+			"seven_day": {Used: f(45), ResetsAt: now.Add(3 * 24 * time.Hour).Unix()},
+		}, "work · 55% left · resets in 3d 0h · 5h 8% left"},
+		{"5-hour limit hit", map[string]window{
+			"five_hour": {Used: f(100), ResetsAt: now.Add(80 * time.Minute).Unix(), Status: "rejected"},
+			"seven_day": {Used: f(45), ResetsAt: now.Add(3 * 24 * time.Hour).Unix()},
+		}, "work · 5-hour limit · back in 1h 20m"},
+		{"weekly limit hit", map[string]window{"seven_day": {Used: f(100), ResetsAt: now.Add(26 * time.Hour).Unix(), Status: "rejected"}}, "work · out · back in 1d 2h"},
+		{"no usage", nil, "work"},
 	}
-	out := map[string]window{"five_hour": {Used: f(100), ResetsAt: now.Add(80 * time.Minute).Unix(), Status: "rejected"}}
-	if got, want := statusLine("side", out, now, false), "side · out · back in 1h 20m"; got != want {
-		t.Errorf("got  %q\nwant %q", got, want)
-	}
-	if got := statusLine("main", nil, now, false); got != "main" {
-		t.Errorf("no usage: got %q", got)
+	for _, c := range cases {
+		if got := statusLine("work", c.windows, now, false); got != c.want {
+			t.Errorf("%s:\n got  %q\n want %q", c.name, got, c.want)
+		}
 	}
 }
 
@@ -185,24 +198,116 @@ func TestFriendlyError(t *testing.T) {
 	}
 }
 
-func TestBestRow(t *testing.T) {
+func TestRanking(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	later := now.Add(time.Hour).Unix()
-	snap := func(fiveUsed, weekUsed float64, status string) *snapshot {
-		return &snapshot{Windows: map[string]window{
-			"five_hour": {Used: f(fiveUsed), ResetsAt: later},
-			"seven_day": {Used: f(weekUsed), ResetsAt: later, Status: status},
-		}}
+	in := func(d time.Duration) int64 { return now.Add(d).Unix() }
+	week := func(used float64, resetIn time.Duration) map[string]window {
+		return map[string]window{"seven_day": {Used: f(used), ResetsAt: in(resetIn)}}
 	}
-	rows := []lsRow{
-		{Account: account{Name: "a"}, Usage: snap(10, 50, "")},                   // room 50
-		{Account: account{Name: "b"}, Usage: snap(0, 10, "rejected")},            // limited
-		{Account: account{Name: "c"}, Usage: snap(30, 20, "")},                   // room 70
-		{Account: account{Name: "d"}, Usage: &snapshot{Error: "token rejected"}}, // unusable
-		{Account: account{Name: "e"}},                                            // unknown
+	row := func(n string, w map[string]window, size float64) lsRow {
+		return lsRow{Account: account{Name: n}, Usage: &snapshot{Windows: w}, Size: sizeInfo{Size: size, Source: sizeSet}}
 	}
-	if best, ok := bestRow(rows, now); !ok || best.Account.Name != "c" {
-		t.Errorf("best = %q, %v; want c", best.Account.Name, ok)
+	first := func(rows ...lsRow) string {
+		sortByStanding(rows, now)
+		return rows[0].Account.Name
+	}
+
+	// The weekly limit is the budget, even when a 5-hour limit is reported.
+	pro := row("pro", map[string]window{"five_hour": {Used: f(8), ResetsAt: in(time.Hour)}, "seven_day": {Used: f(2), ResetsAt: in(120 * time.Hour)}}, 1)
+	if st := standingOf(pro, now); st.Left != 98 || st.Group != groupUsable {
+		t.Errorf("pro account: left %v group %v, want weekly 98 usable", st.Left, st.Group)
+	}
+
+	if got := first(row("small", week(20, 144*time.Hour), 1), row("big", week(70, 144*time.Hour), 20)); got != "big" {
+		t.Errorf("plan size: %s first, want big (30%% of 20× beats 80%% of 1×)", got)
+	}
+	soon := row("soon", week(60, 10*time.Hour), 1)
+	if got := first(row("later", week(40, 120*time.Hour), 1), soon); got != "soon" {
+		t.Errorf("use it or lose it: %s first, want soon", got)
+	}
+	if !standingOf(soon, now).Urgent {
+		t.Error("40% left resetting in 10h should be flagged use first")
+	}
+	if standingOf(row("little", week(90, 10*time.Hour), 1), now).Urgent {
+		t.Error("10% left is not worth flagging")
+	}
+	busy := row("busy", week(40, 100*time.Hour), 1)
+	busy.Sessions = 2
+	if got := first(busy, row("idle", week(40, 100*time.Hour), 1)); got != "idle" {
+		t.Errorf("sessions: %s first, want idle", got)
+	}
+	cur := row("cur", week(40, 100*time.Hour), 1)
+	cur.Sessions, cur.Current = 1, true
+	if s1, s2 := standingOf(cur, now).Score, standingOf(row("x", week(40, 100*time.Hour), 1), now).Score; s1 != s2 {
+		t.Errorf("this session should not count against its own account: %v vs %v", s1, s2)
+	}
+	throttled := row("throttled", map[string]window{"five_hour": {Used: f(95), ResetsAt: in(time.Hour)}, "seven_day": {Used: f(10), ResetsAt: in(100 * time.Hour)}}, 1)
+	if got := first(throttled, row("fresh", week(50, 100*time.Hour), 1)); got != "fresh" {
+		t.Errorf("5-hour nearly used up: %s first, want fresh", got)
+	}
+	paused := row("paused", map[string]window{"five_hour": {Used: f(100), ResetsAt: in(time.Hour), Status: "rejected"}, "seven_day": {Used: f(10), ResetsAt: in(100 * time.Hour)}}, 1)
+	if st := standingOf(paused, now); st.Group != groupOut || st.BackFor != "5-hour" || st.Left != 90 {
+		t.Errorf("5-hour limit hit: %+v", st)
+	}
+
+	rows := []lsRow{busy, row("idle", week(40, 100*time.Hour), 1)}
+	if best, ok := bestRow(rows, now, "idle"); !ok || best.Account.Name != "busy" {
+		t.Errorf("bestRow skipping idle = %q, %v", best.Account.Name, ok)
+	}
+}
+
+func TestSizes(t *testing.T) {
+	names := []string{"a", "b", "c", "d"}
+	// a is set to 1 and measured at $100/week, so $100 is size 1: c measured
+	// at $500 is ~5. d is unknown: the typical (median) size.
+	got := sizes(names, map[string]float64{"a": 1, "b": 20}, map[string]float64{"a": 100, "c": 500})
+	if got["a"].Size != 1 || got["b"].Size != 20 || got["c"].Size != 5 || got["c"].Source != sizeMeasured {
+		t.Errorf("sizes = %+v", got)
+	}
+	if got["d"].Source != sizeAssumed || got["d"].Size != 5 {
+		t.Errorf("unknown account should get the typical size 5: %+v", got["d"])
+	}
+	// Nothing set: the smallest measured account is 1.
+	got = sizes(names, nil, map[string]float64{"a": 100, "c": 400})
+	if got["a"].Size != 1 || got["c"].Size != 4 {
+		t.Errorf("relative to smallest: %+v", got)
+	}
+	if got := sizes(names, nil, nil); got["a"].Size != 1 || got["a"].Source != sizeAssumed {
+		t.Errorf("nothing known: %+v", got["a"])
+	}
+}
+
+func TestLearn(t *testing.T) {
+	setup(t)
+	now := time.Unix(1_800_000_000, 0)
+	reset := now.Add(100 * time.Hour).Unix()
+	steps := []struct {
+		sid        string
+		cost, used float64
+		reset      int64
+	}{
+		{"s1", 0, 10, reset},         // baseline
+		{"s1", 2, 12, reset},         // +$2, +2%
+		{"s1", 2, 12, reset},         // no change
+		{"s1", 5, 14, reset},         // +$3, +2%
+		{"s1", 1, 14, reset},         // /clear: cost dropped, rebaseline
+		{"s1", 2, 15, reset},         // +$1, +1%
+		{"s2", 9, 30, reset + 99999}, // new session: baseline only
+	}
+	for _, st := range steps {
+		must(t, learn("work", st.sid, st.cost, st.used, st.reset, now))
+	}
+	l := loadLearning("work")
+	if l.Cost != 6 || l.Used != 5 {
+		t.Fatalf("learned $%v over %v%%, want $6 over 5%%", l.Cost, l.Used)
+	}
+	if w, ok := measuredWeekly("work"); !ok || w != 120 {
+		t.Errorf("measured weekly = %v, %v; want $120", w, ok)
+	}
+	must(t, learn("other", "x", 0, 0, reset, now))
+	must(t, learn("other", "x", 1, 2, reset, now))
+	if _, ok := measuredWeekly("other"); ok {
+		t.Error("2% seen is too little to measure")
 	}
 }
 
@@ -336,22 +441,23 @@ func TestLsSectionsAndOrder(t *testing.T) {
 		row("later", &snapshot{At: now.Unix(), Windows: map[string]window{"seven_day": {Used: f(100), ResetsAt: in(72 * time.Hour), Status: "rejected"}}}),
 		row("low", &snapshot{At: now.Unix(), Windows: map[string]window{"seven_day": {Used: f(80), ResetsAt: in(10 * time.Hour)}}}),
 		row("unknown", nil),
-		row("sooner", &snapshot{At: now.Unix(), Windows: map[string]window{"five_hour": {Used: f(100), ResetsAt: in(2 * time.Hour), Status: "rejected"}}}),
+		row("sooner", &snapshot{At: now.Unix(), Windows: map[string]window{"five_hour": {Used: f(100), ResetsAt: in(2 * time.Hour), Status: "rejected"}, "seven_day": {Used: f(50), ResetsAt: in(100 * time.Hour)}}}),
 		row("high", &snapshot{At: now.Unix(), Windows: map[string]window{"five_hour": {Used: f(10), ResetsAt: in(3 * time.Hour)}, "seven_day": {Used: f(30), ResetsAt: in(90 * time.Hour)}}}),
 	}
-	sortByRoom(rows, now)
+	sortByStanding(rows, now)
 	var order []string
 	for _, r := range rows {
 		order = append(order, r.Account.Name)
 	}
-	if want := []string{"high", "low", "sooner", "later", "unknown", "broken"}; !slices.Equal(order, want) {
+	// low has less left than high but resets in 10h: use it first.
+	if want := []string{"low", "high", "sooner", "later", "unknown", "broken"}; !slices.Equal(order, want) {
 		t.Errorf("order = %v, want %v", order, want)
 	}
 
 	for _, width := range []int{0, 80, 140} {
 		out := renderLs(rows, now, width)
 		plain := ansiRE.ReplaceAllString(out, "")
-		for _, want := range []string{"back in 1h 59m", "not checked yet", "token rejected", "Best now: high (70% left)", "First back: sooner, in 1h 59m"} {
+		for _, want := range []string{"back in 1h 59m", "5-hour limit", "not checked yet", "token rejected", "Best now: low (20% left, resets in 9h 59m)", "use first", "First back: sooner, in 1h 59m"} {
 			if !strings.Contains(plain, want) {
 				t.Errorf("width %d: missing %q in\n%s", width, want, plain)
 			}
@@ -364,7 +470,7 @@ func TestLsSectionsAndOrder(t *testing.T) {
 				}
 			}
 		}
-		if want := []string{"high", "low", "sooner", "later", "unknown", "broken"}; !slices.Equal(seen, want) {
+		if want := []string{"low", "high", "sooner", "later", "unknown", "broken"}; !slices.Equal(seen, want) {
 			t.Errorf("width %d: rows %v, want %v", width, seen, want)
 		}
 		if width > 0 {

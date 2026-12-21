@@ -39,13 +39,13 @@ stored in the macOS Keychain.
 
 ## See what each account has left
 
-<img src="docs/ls.svg" alt="clx ls: each account with how much usage it has left and when it refills or is back" width="686">
+<img src="docs/ls.svg" alt="clx ls: each account with how much of its weekly limit is left, when it resets or is back, best to use first" width="677">
 
-- **LEFT** is what the account can still use: the lower of its 5-hour and
-  weekly limits.
-- **NEXT** says when that goes up, or, for an account that is out, when it
-  is back.
-- Accounts with the most left come first. Used-up ones follow, soonest back
+- **LEFT** is how much of the account's weekly limit is left. The 5-hour
+  limit only paces that: it shows up when it is nearly used up or hit.
+- **NEXT** says when the weekly limit resets, or, for an account that is
+  out, when it is back.
+- Accounts are listed best to use first. Used-up ones follow, soonest back
   first.
 
 Every `clx ls` checks each account now, in parallel, with one tiny request:
@@ -57,31 +57,37 @@ the full detail, including each limit, for scripts.
 The status line shows the same for the session it's in:
 
 ```
-work · 55% left · refills in 1h 49m
+work · 55% left · resets in 3d 4h
 ```
 
-## Commands
+### Which account is best
 
+Usage you don't use by the weekly reset is lost. So clx ranks accounts by
+the capacity they would otherwise lose: what is left, times the plan's size,
+over the time until the weekly reset. Then:
+
+- An account with plenty left (20% or more) that resets within a day is
+  marked **use first**.
+- Each other session already running on an account lowers it a little.
+- An account whose 5-hour limit is nearly used up drops down, since it will
+  stop soon.
+
+`clx -A best` starts on the best account, and `! clx use best` (or
+`! clx next`) moves a session to the best other one.
+
+### Plan sizes
+
+60% left on a big plan is more than 60% left on a small one. Tell clx the
+relative size of each account's plan, with your smallest plan as 1:
+
+```sh
+clx plan work 20       # work's plan is 20 times the smallest
+clx plan               # every account's size and where it comes from
 ```
-clx [-A <account>] [claude options]   start Claude Code
-! clx use <account>                   move this session to <account>
-! clx next                            move this session to the next account
-! clx which                           show this session's account
 
-clx ls [--cached] [--json]            accounts and how much each has left
-clx add <name>                        add an account
-clx remove <name>                     delete an account's token (alias: rm)
-clx test [<name>]                     check an account works
-clx default [<name>]                  show or set the default account
-clx install-hook | uninstall-hook
-clx install-statusline [--force] | uninstall-statusline
-```
-
-Anything that isn't a clx command goes to Claude Code, so
-`clx --dangerously-skip-permissions` is `claude --dangerously-skip-permissions`
-on the default account. Use `clx -- <args>` for arguments that clash with clx
-commands, such as `clx -- --help`. You can run different accounts in different
-terminals at the same time.
+Without a size, clx measures one: each running session reports its cost and
+the account's weekly percent, so clx works out how big each weekly limit is.
+It needs about 5% of a week's usage seen in one session at a time.
 
 ## How it works
 

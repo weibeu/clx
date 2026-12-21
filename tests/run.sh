@@ -105,7 +105,7 @@ RL='{"rate_limits":{"five_hour":{"used_percentage":23.4,"resets_at":4102444800},
 reset_run
 printf 'statusline %s\n' "$RL" >"$STUB_DIR/actions"
 "$CLX" -A alpha 2>/dev/null
-check "status line in a clx session shows its account and usage" grep -qE '^statusline: alpha · 58% left · refills in ' "$STUB_DIR/log"
+check "status line in a clx session shows its account and weekly usage" grep -qE '^statusline: alpha · 58% left$' "$STUB_DIR/log"
 check "status line records the account's usage" test -f "$CLX_STATE_DIR/usage/alpha.json"
 out=$(printf '%s' "$RL" | CLX_ACCOUNT=alpha "$CLX" statusline)
 check "CLX_ACCOUNT alone is not trusted (a claude inside a session runs on main)" grep -qE '^main · ' <<<"$out"
@@ -121,13 +121,34 @@ check "checks never carry the session's instance" bash -c '! grep "stream-json" 
 check "checks use each account's own token" grep -qF "account=beta inst= envtok=$TOK_B args=[-p]" "$STUB_DIR/log"
 check "ls shows what is left" grep -qE 'alpha .* 61%' <<<"$out"
 check "ls shows a failed check" grep -qE 'main .*subscription unavailable' <<<"$out"
-check "ls suggests the account with most usage left" grep -qF 'Best now: alpha (61% left)' <<<"$out"
+check "ls suggests the best account" grep -qF 'Best now: alpha (61% left, resets in' <<<"$out"
 reset_run
 "$CLX" ls -r beta >/dev/null 2>&1
 check "the old -r flag still works, and names pick accounts" test "$(grep -c 'stream-json' "$STUB_DIR/log")" = 1
 json=$("$CLX" ls --cached --json)
 check "ls --json is valid and carries what is left" jq -e '.[] | select(.account == "alpha") | .windows.seven_day.left_percent == 61' <<<"$json"
 check "ls --json carries errors" jq -e '.[] | select(.account == "main") | .error | test("subscription")' <<<"$json"
+
+echo "plans and best"
+"$CLX" plan alpha 20 2>/dev/null
+check "plan sets a size" grep -qF "alpha	20" "$CLX_CONFIG_DIR/plans"
+check "plan shows it" grep -qE 'alpha +20× +set' <<<"$("$CLX" plan)"
+check "plan rejects nonsense" bash -c '! "$CLX" plan alpha lots'
+"$CLX" plan alpha auto 2>/dev/null
+check "plan auto forgets it" bash -c '! grep -q alpha "$CLX_CONFIG_DIR/plans"'
+reset_run
+for step in '{"session_id":"s1","cost":{"total_cost_usd":0},"rate_limits":{"seven_day":{"used_percentage":10,"resets_at":4102444800}}}' \
+	'{"session_id":"s1","cost":{"total_cost_usd":3},"rate_limits":{"seven_day":{"used_percentage":13,"resets_at":4102444800}}}' \
+	'{"session_id":"s1","cost":{"total_cost_usd":6},"rate_limits":{"seven_day":{"used_percentage":16,"resets_at":4102444800}}}'; do
+	printf 'statusline %s\n' "$step" >"$STUB_DIR/actions"
+	"$CLX" -A alpha 2>/dev/null
+done
+check "sessions measure the plan size (\$6 for 6% = \$100 a week)" grep -qE 'alpha .*~\$100 a week' <<<"$("$CLX" plan)"
+reset_run
+echo exit >"$STUB_DIR/actions"
+"$CLX" -A best 2>"$STUB_DIR/err"
+check "clx -A best starts on the best account" grep -qE '^account=alpha inst=set' "$STUB_DIR/log"
+check "and says which" grep -qF 'Best now: alpha' "$STUB_DIR/err"
 
 echo "hook"
 mkdir -p "$CLX_STATE_DIR/run/fake"

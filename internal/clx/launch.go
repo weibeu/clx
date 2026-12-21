@@ -163,6 +163,14 @@ func launch(args []string) int {
 		}
 		break
 	}
+	if acctName == bestKeyword {
+		best, err := pickBest("")
+		if err != nil {
+			fail("%v", err)
+			return 1
+		}
+		acctName = best
+	}
 	acct, err := mustAccount(acctName)
 	if err != nil {
 		fail("%v", err)

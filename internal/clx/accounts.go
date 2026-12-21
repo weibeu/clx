@@ -29,7 +29,9 @@ type account struct {
 
 func (a account) isMain() bool { return a.Name == mainAccount }
 
-func validName(name string) bool { return name != mainAccount && nameRE.MatchString(name) }
+func validName(name string) bool {
+	return name != mainAccount && name != "best" && nameRE.MatchString(name)
+}
 
 // knownName reports whether name could be an account name at all; used before
 // a name is turned into a file path.

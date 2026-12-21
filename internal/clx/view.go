@@ -49,44 +49,6 @@ func (s *snapshot) window(name string) *window {
 	return nil
 }
 
-// windowLabels names the limits as people say them.
-var windowLabels = map[string]string{"five_hour": "5-hour", "seven_day": "weekly"}
-
-// nextRefill is when an account's LEFT figure goes up: the reset of the
-// limit with the least left (the one holding it back), the sooner one on a
-// tie.
-func nextRefill(s *snapshot, now time.Time) (time.Time, string, bool) {
-	var at time.Time
-	var label string
-	least := 101.0
-	for _, k := range []string{"five_hour", "seven_day"} {
-		st := stateOf(s.window(k), now)
-		if !st.Known || st.ResetsAt.IsZero() {
-			continue
-		}
-		if st.Left < least || (st.Left == least && st.ResetsAt.Before(at)) {
-			at, label, least = st.ResetsAt, windowLabels[k], st.Left
-		}
-	}
-	return at, label, !at.IsZero()
-}
-
-// backAt is when a limited account is usable again: once every limit it
-// has hit resets. limits names them ("weekly", "5-hour + weekly").
-func backAt(s *snapshot, now time.Time) (time.Time, string) {
-	var at time.Time
-	var hit []string
-	for _, k := range []string{"five_hour", "seven_day"} {
-		if st := stateOf(s.window(k), now); st.Limited {
-			hit = append(hit, windowLabels[k])
-			if st.ResetsAt.After(at) {
-				at = st.ResetsAt
-			}
-		}
-	}
-	return at, strings.Join(hit, " + ")
-}
-
 // fmtIn formats a time to come as a countdown: 35m, 4h 10m, 2d 3h.
 func fmtIn(d time.Duration) string {
 	switch {
@@ -101,10 +63,136 @@ func fmtIn(d time.Duration) string {
 	}
 }
 
+// ---------------------------------------------------------------- ranking --
+
+// Ranking tuning. The weekly limit is the budget; the 5-hour limit only
+// paces it.
+const (
+	urgentWithin   = 24 * time.Hour // a weekly reset this close…
+	urgentLeft     = 20             // …with at least this much left: use first
+	minHorizon     = 12             // hours: below this, sooner resets stop counting more
+	sessionPenalty = 0.8            // per other session already on the account
+	shortLowLeft   = 15             // 5-hour percent left below which an account is held back
+	shortLowFactor = 0.3
+)
+
+// group says how usable an account is now; rows sort by group first.
+type group int
+
+const (
+	groupUsable  group = iota
+	groupOut           // a limit is hit; back at a known time
+	groupUnknown       // not checked yet
+	groupFailing       // the last check failed
+)
+
+// standing is how an account stands for picking the next one to use.
+type standing struct {
+	Group    group
+	Left     float64     // weekly percent left
+	ResetsAt time.Time   // usable: weekly reset; out: when it is back
+	Short    windowState // the 5-hour limit, if the account has one
+	BackFor  string      // out: the limits that are hit
+	Score    float64     // usable: higher means use it sooner
+	Urgent   bool        // usable, plenty left, weekly reset within a day
+}
+
+// standingOf ranks an account by capacity it would otherwise lose: what it
+// has left, scaled by its plan size, spread over the time until its weekly
+// limit resets (unused capacity is gone at the reset). So an account with a
+// lot left that resets soon comes first. Accounts that other sessions
+// already use count a little less, and ones whose 5-hour limit is nearly
+// used up much less, since they will stop soon.
+func standingOf(r lsRow, now time.Time) standing {
+	if r.Usage != nil && r.Usage.Error != "" && r.Usage.Error != errLimitReached {
+		return standing{Group: groupFailing}
+	}
+	week := stateOf(r.Usage.window("seven_day"), now)
+	short := stateOf(r.Usage.window("five_hour"), now)
+	if !week.Known {
+		return standing{Group: groupUnknown}
+	}
+	if week.Limited || short.Limited {
+		var hit []string
+		var back time.Time
+		for _, l := range []struct {
+			st    windowState
+			label string
+		}{{short, "5-hour"}, {week, "weekly"}} {
+			if l.st.Limited {
+				hit = append(hit, l.label)
+				back = maxTime(back, l.st.ResetsAt)
+			}
+		}
+		return standing{Group: groupOut, Left: week.Left, ResetsAt: back, Short: short, BackFor: strings.Join(hit, " + ")}
+	}
+
+	s := standing{Group: groupUsable, Left: week.Left, ResetsAt: week.ResetsAt, Short: short}
+	hours := 7 * 24.0
+	if !week.ResetsAt.IsZero() {
+		hours = week.ResetsAt.Sub(now).Hours()
+	}
+	size := r.Size.Size
+	if size <= 0 {
+		size = 1
+	}
+	s.Score = size * week.Left / 100 / math.Max(hours, minHorizon)
+	others := r.Sessions
+	if r.Current {
+		others--
+	}
+	s.Score *= math.Pow(sessionPenalty, float64(max(0, others)))
+	if short.Known && short.Left < shortLowLeft {
+		s.Score *= shortLowFactor
+	}
+	s.Urgent = week.Left >= urgentLeft && !week.ResetsAt.IsZero() && week.ResetsAt.Sub(now) <= urgentWithin
+	return s
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// sortByStanding puts usable accounts first (best score first), then those
+// that are out (soonest back first), then unchecked, then failing ones.
+func sortByStanding(rows []lsRow, now time.Time) {
+	slices.SortStableFunc(rows, func(a, b lsRow) int {
+		sa, sb := standingOf(a, now), standingOf(b, now)
+		if sa.Group != sb.Group {
+			return cmp.Compare(sa.Group, sb.Group)
+		}
+		switch sa.Group {
+		case groupUsable:
+			return cmp.Compare(sb.Score, sa.Score)
+		case groupOut:
+			return sa.ResetsAt.Compare(sb.ResetsAt)
+		}
+		return 0
+	})
+}
+
+// bestRow is the account to use next, skipping skip (the current one).
+func bestRow(rows []lsRow, now time.Time, skip string) (lsRow, bool) {
+	sorted := slices.Clone(rows)
+	sortByStanding(sorted, now)
+	for _, r := range sorted {
+		if r.Account.Name != skip && standingOf(r, now).Group == groupUsable {
+			return r, true
+		}
+	}
+	return lsRow{}, false
+}
+
+// ------------------------------------------------------------------- rows --
+
 // lsRow is everything `clx ls` knows about one account.
 type lsRow struct {
 	Account  account
 	Usage    *snapshot
+	Size     sizeInfo
 	Current  bool // the session this command runs in
 	Default  bool
 	Sessions int // running clx sessions on this account
@@ -124,11 +212,21 @@ func gatherRows() ([]lsRow, error) {
 	for _, a := range liveInstances() {
 		counts[a]++
 	}
+	names := make([]string, 0, len(accts))
+	measured := map[string]float64{}
+	for _, a := range accts {
+		names = append(names, a.Name)
+		if m, ok := measuredWeekly(a.Name); ok {
+			measured[a.Name] = m
+		}
+	}
+	sz := sizes(names, loadPlans(), measured)
 	rows := make([]lsRow, 0, len(accts))
 	for _, a := range accts {
 		rows = append(rows, lsRow{
 			Account:  a,
 			Usage:    loadSnapshot(a.Name),
+			Size:     sz[a.Name],
 			Current:  a.Name == cur,
 			Default:  a.Name == def,
 			Sessions: counts[a.Name],
@@ -137,19 +235,34 @@ func gatherRows() ([]lsRow, error) {
 	return rows, nil
 }
 
+// ---------------------------------------------------------------- display --
+
 // notesFor lists what else is worth knowing about an account.
-func notesFor(r lsRow, now time.Time) string {
+func notesFor(r lsRow, st standing, now time.Time) string {
 	var tags []string
+	switch {
+	case st.Urgent:
+		tags = append(tags, stYellow.Bold(true).Render("use first"))
+	case st.Group == groupOut && st.BackFor == "5-hour":
+		tags = append(tags, stYellow.Render("5-hour limit"))
+	}
+	switch r.Size.Source {
+	case sizeSet:
+		tags = append(tags, stDim.Render(fmtSize(r.Size.Size)+" plan"))
+	case sizeMeasured:
+		tags = append(tags, stDim.Render("~"+fmtSize(r.Size.Size)+" plan"))
+	}
+	if st.Group == groupUsable && st.Short.Known && st.Short.Left < shortLowLeft {
+		tags = append(tags, stYellow.Render(fmt.Sprintf("5h %0.f%% left", st.Short.Left)))
+	}
 	others := r.Sessions
 	if r.Current {
 		tags = append(tags, stAccent.Render("this session"))
 		others--
 	}
 	switch {
-	case others == 1 && r.Current:
-		tags = append(tags, stCyan.Render("1 other"))
-	case others > 1 && r.Current:
-		tags = append(tags, stCyan.Render(fmt.Sprintf("%d others", others)))
+	case others > 0 && r.Current:
+		tags[len(tags)-1] += stCyan.Render(fmt.Sprintf(" +%d", others))
 	case others == 1:
 		tags = append(tags, stCyan.Render("1 session"))
 	case others > 1:
@@ -205,135 +318,105 @@ func fit(t *table.Table, width int) string {
 	return t.Render()
 }
 
-// renderLs renders `clx ls`: one short row per account, in availability
-// order (see sortByRoom), and a two-line summary. It fits 80 columns; long
-// notes wrap inside their column on narrower terminals.
+const barWidth = 8
+
+// leftCell renders the weekly budget left: a bar and a percent.
+func leftCell(left float64, dim bool) string {
+	pct := fmt.Sprintf("%3.0f%%", left)
+	if dim {
+		return stDim.Render(strings.Repeat(barEmpty, barWidth) + "  " + pct)
+	}
+	return meter(left, barWidth) + "  " + leftStyle(left).Render(pct)
+}
+
+// renderLs renders `clx ls`: one short row per account, best to use first
+// (see standingOf), and a few summary lines. It fits 80 columns; long notes
+// wrap inside their column on narrower terminals.
 func renderLs(rows []lsRow, now time.Time, width int) string {
-	const bar = 10
 	t := lsTable("ACCOUNT", "LEFT", "NEXT", "NOTES")
-	var best, firstBack *lsRow
-	for i := range rows {
-		r := rows[i]
+	var urgent []lsRow
+	var firstBack *lsRow
+	for i, r := range rows {
+		st := standingOf(r, now)
 		var left, next string
-		switch g, _ := availability(r, now); g {
-		case 0: // usable: how much is left, when it goes up
-			l, _ := room(r, now)
-			if best == nil {
-				best = &rows[i]
-			}
-			left = meter(l, bar) + "  " + leftStyle(l).Render(fmt.Sprintf("%3.0f%%", l))
+		switch st.Group {
+		case groupUsable:
+			left = leftCell(st.Left, false)
 			next = stDim.Render("—")
-			if at, _, ok := nextRefill(r.Usage, now); ok {
-				next = stDim.Render("refills in " + fmtIn(at.Sub(now)))
+			if !st.ResetsAt.IsZero() {
+				next = stDim.Render("resets in " + fmtIn(st.ResetsAt.Sub(now)))
 			}
-		case 2: // used up: when it is back
+			if st.Urgent {
+				next = stYellow.Bold(true).Render("resets in " + fmtIn(st.ResetsAt.Sub(now)))
+				urgent = append(urgent, r)
+			}
+		case groupOut:
 			if firstBack == nil {
 				firstBack = &rows[i]
 			}
-			at, _ := backAt(r.Usage, now)
-			left = stDim.Render(strings.Repeat(barEmpty, bar)) + "  " + stRed.Render(" out")
-			next = stYellow.Render("back in " + fmtIn(at.Sub(now)))
-		case 1: // no usage data yet
-			left = stDim.Render(strings.Repeat(" ", bar) + "     —")
+			back := "back in " + fmtIn(st.ResetsAt.Sub(now))
+			if st.BackFor == "5-hour" { // weekly budget left, just paused
+				left = leftCell(st.Left, true)
+				next = stYellow.Render(back)
+			} else {
+				left = stDim.Render(strings.Repeat(barEmpty, barWidth)) + "  " + stRed.Render(" out")
+				next = stYellow.Render(back)
+			}
+		case groupUnknown:
+			left = stDim.Render(strings.Repeat(" ", barWidth) + "     —")
 			next = stDim.Render("not checked yet")
-		default: // the last check failed
-			left = strings.Repeat(" ", bar) + "  " + stRed.Render("   ✗")
+		default:
+			left = strings.Repeat(" ", barWidth) + "  " + stRed.Render("   ✗")
 			next = stRed.Render(r.Usage.Error)
 		}
-		t.Row(name(r.Account.Name), left, next, notesFor(r, now))
+		t.Row(name(r.Account.Name), left, next, notesFor(r, st, now))
 	}
 
 	var b strings.Builder
 	b.WriteString(fit(t, width) + "\n\n")
-	if best != nil {
-		l, _ := room(*best, now)
-		line := stDim.Render("Best now: ") + name(best.Account.Name) + stDim.Render(fmt.Sprintf(" (%.0f%% left)", l))
-		if !best.Current {
+	if best, ok := bestRow(rows, now, ""); ok {
+		st := standingOf(best, now)
+		why := fmt.Sprintf("%.0f%% left", st.Left)
+		if best.Size.Source != sizeAssumed {
+			why = fmt.Sprintf("%.0f%% of a %s plan left", st.Left, fmtSize(best.Size.Size))
+		}
+		if !st.ResetsAt.IsZero() {
+			why += ", resets in " + fmtIn(st.ResetsAt.Sub(now))
+		}
+		line := stDim.Render("Best now: ") + name(best.Account.Name) + stDim.Render(" ("+why+")")
+		if best.Current {
+			line += stDim.Render(" · this session")
+		} else {
 			line += stDim.Render(" · ") + code("! clx use "+best.Account.Name)
 		}
 		b.WriteString(line + "\n")
+		var also []string
+		for _, u := range urgent {
+			if u.Account.Name != best.Account.Name {
+				ust := standingOf(u, now)
+				also = append(also, fmt.Sprintf("%s (%.0f%%, %s)", u.Account.Name, ust.Left, fmtIn(ust.ResetsAt.Sub(now))))
+			}
+		}
+		if len(also) > 0 {
+			b.WriteString(stYellow.Render("Also resets within a day with plenty left: ") + strings.Join(also, ", ") + "\n")
+		}
 	}
 	if firstBack != nil {
-		at, _ := backAt(firstBack.Usage, now)
-		b.WriteString(stDim.Render("First back: ") + name(firstBack.Account.Name) + stDim.Render(", in "+fmtIn(at.Sub(now))+" ("+fmtWhen(at, now)+")") + "\n")
+		st := standingOf(*firstBack, now)
+		b.WriteString(stDim.Render("First back: ") + name(firstBack.Account.Name) + stDim.Render(", in "+fmtIn(st.ResetsAt.Sub(now))+" ("+fmtWhen(st.ResetsAt, now)+")") + "\n")
 	}
-	unchecked := !slices.ContainsFunc(rows, func(r lsRow) bool { return r.Usage != nil })
-	if unchecked && len(rows) > 0 {
+	if !slices.ContainsFunc(rows, func(r lsRow) bool { return r.Usage != nil }) && len(rows) > 0 {
 		b.WriteString(stDim.Render("No usage figures yet. Run ") + code("clx ls") + stDim.Render(" without --cached to check every account.") + "\n")
 	}
 	return b.String()
 }
 
-// availability sorts accounts into groups: 0 usable (key: how much is left,
-// most first), 2 used up (key: when back, soonest first), 1 no usage data
-// yet, 3 failing. Groups sort 0, 2, 1, 3: what you can use, then what comes
-// back, then the rest.
-func availability(r lsRow, now time.Time) (group int, key float64) {
-	if r.Usage != nil && r.Usage.Error != "" && r.Usage.Error != errLimitReached {
-		return 3, 0
-	}
-	if left, ok := room(r, now); ok {
-		return 0, -left
-	}
-	if r.Usage != nil {
-		if at, _ := backAt(r.Usage, now); !at.IsZero() {
-			return 2, float64(at.Unix())
-		}
-	}
-	return 1, 0
-}
-
-var groupOrder = map[int]int{0: 0, 2: 1, 1: 2, 3: 3}
-
-// sortByRoom sorts rows by availability, keeping list order for ties.
-func sortByRoom(rows []lsRow, now time.Time) {
-	slices.SortStableFunc(rows, func(a, b lsRow) int {
-		ga, ka := availability(a, now)
-		gb, kb := availability(b, now)
-		if ga != gb {
-			return cmp.Compare(groupOrder[ga], groupOrder[gb])
-		}
-		return cmp.Compare(ka, kb)
-	})
-}
-
-// room is how much an account can still do: the smaller of what is left in
-// its 5-hour and weekly windows. ok is false when it cannot be used now.
-func room(r lsRow, now time.Time) (float64, bool) {
-	if r.Usage == nil || (r.Usage.Error != "" && r.Usage.Error != errLimitReached) {
-		return 0, false
-	}
-	least, known := 100.0, false
-	for _, k := range []string{"five_hour", "seven_day"} {
-		st := stateOf(r.Usage.window(k), now)
-		if !st.Known {
-			continue
-		}
-		if st.Limited {
-			return 0, false
-		}
-		known = true
-		least = math.Min(least, st.Left)
-	}
-	return least, known
-}
-
-// bestRow is the usable account with the most room left.
-func bestRow(rows []lsRow, now time.Time) (lsRow, bool) {
-	var best lsRow
-	bestRoom, found := -1.0, false
-	for _, r := range rows {
-		if left, ok := room(r, now); ok && left > bestRoom {
-			best, bestRoom, found = r, left, true
-		}
-	}
-	return best, found
-}
-
 // statusLine renders the status line text, in the same terms as `clx ls`:
 //
-//	work · 55% left · refills in 1h 49m
-//	side · out · back in 1h 19m
+//	work · 55% left · resets in 3d 4h
+//	work · 55% left · resets in 18h · use first
+//	work · 5-hour limit · back in 40m
+//	side · out · back in 1d 2h
 func statusLine(acct string, windows map[string]window, now time.Time, color bool) string {
 	paint := func(st lipgloss.Style, s string) string {
 		if color {
@@ -342,34 +425,54 @@ func statusLine(acct string, windows map[string]window, now time.Time, color boo
 		return s
 	}
 	parts := []string{paint(stBold, acct)}
-	r := lsRow{Usage: &snapshot{Windows: windows}}
-	switch g, _ := availability(r, now); g {
-	case 0:
-		l, _ := room(r, now)
-		parts = append(parts, paint(leftStyle(l), fmt.Sprintf("%.0f%% left", l)))
-		if at, _, ok := nextRefill(r.Usage, now); ok {
-			parts = append(parts, paint(stDim, "refills in "+fmtIn(at.Sub(now))))
+	st := standingOf(lsRow{Usage: &snapshot{Windows: windows}}, now)
+	switch st.Group {
+	case groupUsable:
+		parts = append(parts, paint(leftStyle(st.Left), fmt.Sprintf("%.0f%% left", st.Left)))
+		if !st.ResetsAt.IsZero() {
+			reset := "resets in " + fmtIn(st.ResetsAt.Sub(now))
+			if st.Urgent {
+				parts = append(parts, paint(stYellow, reset+" · use first"))
+			} else {
+				parts = append(parts, paint(stDim, reset))
+			}
 		}
-	case 2:
-		at, _ := backAt(r.Usage, now)
-		parts = append(parts, paint(stRed, "out"), paint(stYellow, "back in "+fmtIn(at.Sub(now))))
+		if st.Short.Known && st.Short.Left < shortLowLeft {
+			parts = append(parts, paint(stYellow, fmt.Sprintf("5h %.0f%% left", st.Short.Left)))
+		}
+	case groupOut:
+		what := "out"
+		if st.BackFor == "5-hour" {
+			what = "5-hour limit"
+		}
+		parts = append(parts, paint(stRed, what), paint(stYellow, "back in "+fmtIn(st.ResetsAt.Sub(now))))
 	}
 	return strings.Join(parts, paint(stDim, " · "))
 }
 
+// ------------------------------------------------------------------- json --
+
 // lsJSON is the machine-readable form of one `clx ls` row.
 type lsJSON struct {
-	Account      string             `json:"account"`
-	Kind         string             `json:"kind"` // login | token
-	Email        string             `json:"email,omitempty"`
-	TokenExpires *time.Time         `json:"token_expires,omitempty"`
-	Default      bool               `json:"default"`
-	Current      bool               `json:"current"`
-	Sessions     int                `json:"sessions"`
-	Updated      *time.Time         `json:"updated,omitempty"`
-	Error        string             `json:"error,omitempty"`
-	ExtraUsage   bool               `json:"extra_usage"`
-	Windows      map[string]winJSON `json:"windows"`
+	Account        string             `json:"account"`
+	Kind           string             `json:"kind"` // login | token
+	Email          string             `json:"email,omitempty"`
+	TokenExpires   *time.Time         `json:"token_expires,omitempty"`
+	Default        bool               `json:"default"`
+	Current        bool               `json:"current"`
+	Sessions       int                `json:"sessions"`
+	Status         string             `json:"status"` // usable | out | unknown | failing
+	LeftPercent    *float64           `json:"left_percent,omitempty"`
+	NextAt         *time.Time         `json:"next_at,omitempty"` // weekly reset, or when back
+	UseFirst       bool               `json:"use_first"`
+	Score          float64            `json:"score"`
+	PlanSize       float64            `json:"plan_size"`
+	PlanSizeFrom   string             `json:"plan_size_from"` // set | measured | assumed
+	MeasuredWeekly float64            `json:"measured_weekly_usd,omitempty"`
+	Updated        *time.Time         `json:"updated,omitempty"`
+	Error          string             `json:"error,omitempty"`
+	ExtraUsage     bool               `json:"extra_usage"`
+	Windows        map[string]winJSON `json:"windows"`
 }
 
 type winJSON struct {
@@ -380,7 +483,23 @@ type winJSON struct {
 }
 
 func toJSON(r lsRow, now time.Time) lsJSON {
-	j := lsJSON{Account: r.Account.Name, Kind: "token", Default: r.Default, Current: r.Current, Sessions: r.Sessions, Windows: map[string]winJSON{}}
+	st := standingOf(r, now)
+	j := lsJSON{
+		Account: r.Account.Name, Kind: "token", Default: r.Default, Current: r.Current, Sessions: r.Sessions,
+		Status:   [...]string{"usable", "out", "unknown", "failing"}[st.Group],
+		UseFirst: st.Urgent, Score: math.Round(st.Score*1e4) / 1e4,
+		PlanSize: math.Round(r.Size.Size*10) / 10, PlanSizeFrom: [...]string{"assumed", "measured", "set"}[r.Size.Source],
+		MeasuredWeekly: math.Round(r.Size.Weekly*100) / 100,
+		Windows:        map[string]winJSON{},
+	}
+	if st.Group == groupUsable || st.Group == groupOut {
+		left := st.Left
+		j.LeftPercent = &left
+		if !st.ResetsAt.IsZero() {
+			at := st.ResetsAt
+			j.NextAt = &at
+		}
+	}
 	if r.Account.isMain() {
 		j.Kind, j.Email = "login", mainEmail()
 	} else {
@@ -391,14 +510,14 @@ func toJSON(r lsRow, now time.Time) lsJSON {
 		at := time.Unix(r.Usage.At, 0)
 		j.Updated, j.Error, j.ExtraUsage = &at, r.Usage.Error, r.Usage.Overage == "allowed"
 		for k, w := range r.Usage.Windows {
-			st := stateOf(&w, now)
-			wj := winJSON{Limited: st.Limited, SeenAt: time.Unix(w.At, 0)}
-			if st.Known && (w.Used != nil || st.Reset) {
-				left := st.Left
+			ws := stateOf(&w, now)
+			wj := winJSON{Limited: ws.Limited, SeenAt: time.Unix(w.At, 0)}
+			if ws.Known && (w.Used != nil || ws.Reset) {
+				left := ws.Left
 				wj.LeftPercent = &left
 			}
-			if !st.ResetsAt.IsZero() {
-				ra := st.ResetsAt
+			if !ws.ResetsAt.IsZero() {
+				ra := ws.ResetsAt
 				wj.ResetsAt = &ra
 			}
 			j.Windows[k] = wj
