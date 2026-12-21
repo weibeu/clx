@@ -379,58 +379,73 @@ func testAccount(acct account) error {
 
 func cmdPlan() *cobra.Command {
 	return &cobra.Command{
-		Use:   "plan [account] [size|auto]",
-		Short: "Show or set plan sizes",
-		Long: `Accounts can be on plans of different sizes, so 60% left on a big plan is
-more than 60% left on a small one. clx ranks accounts by percent left times
-plan size.
+		Use:   "plan [account] [name] [size]",
+		Short: "Show or set each account's plan",
+		Long: `Name each account's plan, shown as a badge (PRO, MAX, ULTRA, or any short
+name), and optionally its size, so accounts compare fairly: 60% left on a big
+plan is more than 60% left on a small one.
 
-Sizes are relative: give your smallest plan 1 and the others what they are
-worth next to it, e.g. 5 or 20. Without a size, clx uses what it measured
-from your sessions (each reports its cost and the account's weekly percent),
-or else the typical size of your other accounts.
+Sizes are relative: your smallest plan is 1. Accounts on the same plan share
+a size, so setting it once is enough. Without one, clx measures it from your
+sessions (each reports its cost and the account's weekly percent).
 
-  clx plan                 show every account's size and where it comes from
-  clx plan work 20         work's plan is 20 times the smallest
-  clx plan work auto       forget it; use what clx measures`,
+  clx plan                     every account's plan and size
+  clx plan elliot ultra        elliot is on Ultra
+  clx plan elliot ultra 20     …which is 20 times the smallest plan
+  clx plan elliot 20           just the size
+  clx plan elliot auto         forget the size; measure it
+  clx plan elliot none         forget the plan and the size`,
 		GroupID:           "accounts",
-		Args:              cobra.MaximumNArgs(2),
+		Args:              cobra.MaximumNArgs(3),
 		ValidArgsFunction: accountNames,
 		RunE: func(_ *cobra.Command, args []string) error {
-			if len(args) == 2 {
-				return setPlan(args[0], args[1])
+			if len(args) >= 2 {
+				return setPlan(args[0], args[1:])
 			}
 			return showPlans(args)
 		},
 	}
 }
 
-func setPlan(acctName, value string) error {
+func setPlan(acctName string, values []string) error {
 	acct, err := mustAccount(acctName)
 	if err != nil {
 		return err
 	}
 	plans := loadPlans()
-	switch v := strings.TrimRight(strings.ToLower(value), "x×"); v {
-	case "auto", "clear", "none":
-		delete(plans, acct.Name)
-		if err := savePlans(plans); err != nil {
-			return err
+	p := plans[acct.Name]
+	for _, value := range values {
+		v := strings.ToLower(value)
+		switch {
+		case v == "auto":
+			p.Size = 0
+		case v == "none" || v == "clear":
+			p = planInfo{}
+		case labelRE.MatchString(v):
+			p.Label = v
+		default:
+			size, err := strconv.ParseFloat(strings.TrimRight(v, "x×"), 64)
+			if err != nil || size <= 0 || size > 1000 {
+				return fmt.Errorf("%q is neither a plan name (like pro, max or ultra) nor a size (a number such as 1, 5 or 20)", value)
+			}
+			p.Size = size
 		}
-		success("%s's plan size now comes from what clx measures", name(acct.Name))
-		return nil
-	default:
-		size, err := strconv.ParseFloat(v, 64)
-		if err != nil || size <= 0 || size > 1000 {
-			return fmt.Errorf("size must be a number above 0, such as 1, 5 or 20 (or auto); got %q", value)
-		}
-		plans[acct.Name] = size
-		if err := savePlans(plans); err != nil {
-			return err
-		}
-		success("%s is now a %s plan", name(acct.Name), fmtSize(size))
-		return nil
 	}
+	plans[acct.Name] = p
+	if err := savePlans(plans); err != nil {
+		return err
+	}
+	switch {
+	case p.Label != "" && p.Size > 0:
+		success("%s is on %s, a %s plan", name(acct.Name), badge(p.Label), fmtSize(p.Size))
+	case p.Label != "":
+		success("%s is on %s", name(acct.Name), badge(p.Label))
+	case p.Size > 0:
+		success("%s is a %s plan", name(acct.Name), fmtSize(p.Size))
+	default:
+		success("Forgot %s's plan", name(acct.Name))
+	}
+	return nil
 }
 
 func showPlans(only []string) error {
@@ -438,25 +453,29 @@ func showPlans(only []string) error {
 	if err != nil {
 		return err
 	}
-	t := lsTable("ACCOUNT", "SIZE", "FROM", "MEASURED")
+	t := lsTable("ACCOUNT", "PLAN", "SIZE", "MEASURED")
 	for _, r := range rows {
 		if len(only) > 0 && !slices.Contains(only, r.Account.Name) {
 			continue
 		}
-		from := [...]string{stDim.Render("not known"), "measured", stGreen.Render("set")}[r.Size.Source]
-		size := fmtSize(r.Size.Size)
-		if r.Size.Source == sizeAssumed {
-			size = stDim.Render("?")
+		size := stDim.Render("?")
+		switch r.Size.Source {
+		case sizeSet:
+			size = fmtSize(r.Size.Size)
+		case sizeMeasured:
+			size = "~" + fmtSize(r.Size.Size)
 		}
-		measured := stDim.Render("not enough sessions yet")
+		measured := stDim.Render("—")
 		if l := loadLearning(r.Account.Name); l.Used >= minLearnedPercent && l.Cost > 0 {
-			measured = fmt.Sprintf("~$%.0f a week at API prices", l.Cost/l.Used*100) + stDim.Render(fmt.Sprintf(" (from %.0f%% seen)", l.Used))
+			measured = fmt.Sprintf("~$%.0f/week", l.Cost/l.Used*100) + stDim.Render(fmt.Sprintf(" (%.0f%% seen)", l.Used))
 		} else if l.Used > 0 {
-			measured = stDim.Render(fmt.Sprintf("%.0f%% seen so far; needs %d%%", l.Used, minLearnedPercent))
+			measured = stDim.Render(fmt.Sprintf("%.0f%% seen, needs %d%%", l.Used, minLearnedPercent))
 		}
-		t.Row(name(r.Account.Name), size, from, measured)
+		t.Row(name(r.Account.Name), badge(r.Size.Label), size, measured)
 	}
-	printOut(fit(t, terminalWidth()) + "\n\n" + stDim.Render("Set sizes with ") + code("clx plan <account> <size>") + stDim.Render(" (your smallest plan is 1).") + "\n")
+	printOut(fit(t, terminalWidth()) + "\n\n" +
+		stDim.Render("Set with ") + code("clx plan <account> <name> [size]") + stDim.Render(", e.g. ") + code("clx plan work ultra 20") + "\n" +
+		stDim.Render("Measured is the weekly limit in API-price dollars, from your sessions.") + "\n")
 	return nil
 }
 
@@ -640,8 +659,8 @@ Both Macs show a check code: if they match, nobody swapped the code.`,
 			if err := saveAccounts(append(accts, account{Name: target, Added: now, Expires: expires})); err != nil {
 				return err
 			}
-			if plans := loadPlans(); p.Plan > 0 && plans[target] == 0 {
-				plans[target] = p.Plan
+			if plans := loadPlans(); (p.Plan > 0 || p.Label != "") && plans[target] == (planInfo{}) {
+				plans[target] = planInfo{Size: p.Plan, Label: p.Label}
 				_ = savePlans(plans)
 			}
 			deleteShareKey()

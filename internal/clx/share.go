@@ -46,6 +46,7 @@ type sharePayload struct {
 	Token   string  `json:"token"`
 	Expires int64   `json:"expires"`
 	Plan    float64 `json:"plan,omitempty"`
+	Label   string  `json:"label,omitempty"`
 }
 
 // checkCode is a short fingerprint of a receive code. Both machines show
@@ -122,7 +123,8 @@ func sealShare(acct account, code string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(sharePayload{V: 1, Account: acct.Name, Token: tok, Expires: acct.Expires.Unix(), Plan: loadPlans()[acct.Name]})
+	plan := loadPlans()[acct.Name]
+	payload, err := json.Marshal(sharePayload{V: 1, Account: acct.Name, Token: tok, Expires: acct.Expires.Unix(), Plan: plan.Size, Label: plan.Label})
 	tok = ""
 	if err != nil {
 		return "", err
@@ -170,7 +172,7 @@ func openShare(msg string, now time.Time) (sharePayload, error) {
 		return p, errors.New("the message is damaged; ask for it to be sent again")
 	}
 	defer clear(plain)
-	if json.Unmarshal(plain, &p) != nil || p.V != 1 || !validName(p.Account) || !tokenRE.MatchString(p.Token) || p.Plan < 0 || p.Plan > 1000 {
+	if json.Unmarshal(plain, &p) != nil || p.V != 1 || !validName(p.Account) || !tokenRE.MatchString(p.Token) || p.Plan < 0 || p.Plan > 1000 || (p.Label != "" && !labelRE.MatchString(p.Label)) {
 		return sharePayload{}, errors.New("the message does not hold a clx account")
 	}
 	return p, nil

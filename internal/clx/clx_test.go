@@ -186,8 +186,8 @@ func TestSaveUsageMerges(t *testing.T) {
 
 func TestFriendlyError(t *testing.T) {
 	cases := map[[2]string]string{
-		{"oauth_org_not_allowed", ""}:                         "subscription unavailable (billing?)",
-		{"", "API Error: 401 OAuth access token is invalid."}: "token rejected; run: clx add w",
+		{"oauth_org_not_allowed", ""}:                         "no subscription; check billing",
+		{"", "API Error: 401 OAuth access token is invalid."}: "token rejected; clx add w",
 		{"rate_limit", ""}:                                    errLimitReached,
 		{"", "something odd happened\nmore"}:                  "something odd happened",
 	}
@@ -258,9 +258,10 @@ func TestRanking(t *testing.T) {
 
 func TestSizes(t *testing.T) {
 	names := []string{"a", "b", "c", "d"}
+	sz := func(v float64) planInfo { return planInfo{Size: v} }
 	// a is set to 1 and measured at $100/week, so $100 is size 1: c measured
 	// at $500 is ~5. d is unknown: the typical (median) size.
-	got := sizes(names, map[string]float64{"a": 1, "b": 20}, map[string]float64{"a": 100, "c": 500})
+	got := sizes(names, map[string]planInfo{"a": sz(1), "b": sz(20)}, map[string]float64{"a": 100, "c": 500})
 	if got["a"].Size != 1 || got["b"].Size != 20 || got["c"].Size != 5 || got["c"].Source != sizeMeasured {
 		t.Errorf("sizes = %+v", got)
 	}
@@ -278,6 +279,39 @@ func TestSizes(t *testing.T) {
 	// One measured account and nothing set: nothing to compare it with.
 	if got := sizes(names, nil, map[string]float64{"a": 2200}); got["a"].Source != sizeAssumed || got["a"].Weekly != 2200 {
 		t.Errorf("a lone measurement is no size: %+v", got["a"])
+	}
+
+	// Accounts on the same plan share a size, set or measured.
+	plans := map[string]planInfo{
+		"a": {Label: "pro", Size: 1}, "b": {Label: "pro"},
+		"c": {Label: "ultra"}, "d": {Label: "ultra"},
+	}
+	got = sizes(names, plans, map[string]float64{"a": 100, "c": 2000})
+	if got["b"].Size != 1 || got["b"].Source != sizeSet {
+		t.Errorf("b shares pro's set size 1: %+v", got["b"])
+	}
+	if got["d"].Size != 20 || got["d"].Source != sizeMeasured || got["d"].Label != "ultra" {
+		t.Errorf("d shares ultra's measured $2000 = 20×: %+v", got["d"])
+	}
+}
+
+func TestSetPlan(t *testing.T) {
+	setup(t)
+	must(t, saveAccounts([]account{{Name: "work", Expires: time.Now().Add(time.Hour)}}))
+	must(t, setPlan("work", []string{"Ultra", "20"}))
+	if p := loadPlans()["work"]; p.Label != "ultra" || p.Size != 20 {
+		t.Errorf("after ultra 20: %+v", p)
+	}
+	must(t, setPlan("work", []string{"auto"}))
+	if p := loadPlans()["work"]; p.Label != "ultra" || p.Size != 0 {
+		t.Errorf("auto keeps the plan, drops the size: %+v", p)
+	}
+	must(t, setPlan("work", []string{"none"}))
+	if _, ok := loadPlans()["work"]; ok {
+		t.Error("none forgets everything")
+	}
+	if err := setPlan("work", []string{"-1"}); err == nil {
+		t.Error("accepted a nonsense size")
 	}
 }
 
@@ -441,7 +475,7 @@ func TestLsSectionsAndOrder(t *testing.T) {
 		return lsRow{Account: account{Name: n, Expires: now.Add(300 * 24 * time.Hour)}, Usage: u}
 	}
 	rows := []lsRow{
-		row("broken", &snapshot{At: now.Unix(), Error: "token rejected; run: clx add broken"}),
+		row("broken", &snapshot{At: now.Unix(), Error: "token rejected; clx add broken"}),
 		row("later", &snapshot{At: now.Unix(), Windows: map[string]window{"seven_day": {Used: f(100), ResetsAt: in(72 * time.Hour), Status: "rejected"}}}),
 		row("low", &snapshot{At: now.Unix(), Windows: map[string]window{"seven_day": {Used: f(80), ResetsAt: in(10 * time.Hour)}}}),
 		row("unknown", nil),

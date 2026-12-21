@@ -93,6 +93,7 @@ type standing struct {
 	ResetsAt time.Time   // usable: weekly reset; out: when it is back
 	Short    windowState // the 5-hour limit, if the account has one
 	BackFor  string      // out: the limits that are hit
+	Fix      string      // failing: what to do about it
 	Score    float64     // usable: higher means use it sooner
 	Urgent   bool        // usable, plenty left, weekly reset within a day
 }
@@ -240,17 +241,14 @@ func gatherRows() ([]lsRow, error) {
 // notesFor lists what else is worth knowing about an account.
 func notesFor(r lsRow, st standing, now time.Time) string {
 	var tags []string
+	if st.Fix != "" {
+		tags = append(tags, stYellow.Render(st.Fix))
+	}
 	switch {
 	case st.Urgent:
 		tags = append(tags, stYellow.Bold(true).Render("use first"))
 	case st.Group == groupOut && st.BackFor == "5-hour":
 		tags = append(tags, stYellow.Render("5-hour limit"))
-	}
-	switch r.Size.Source {
-	case sizeSet:
-		tags = append(tags, stDim.Render(fmtSize(r.Size.Size)+" plan"))
-	case sizeMeasured:
-		tags = append(tags, stDim.Render("~"+fmtSize(r.Size.Size)+" plan"))
 	}
 	if st.Group == groupUsable && st.Short.Known && st.Short.Left < shortLowLeft {
 		tags = append(tags, stYellow.Render(fmt.Sprintf("5h %0.f%% left", st.Short.Left)))
@@ -301,7 +299,7 @@ func lsTable(headers ...string) *table.Table {
 		StyleFunc(func(row, col int) lipgloss.Style {
 			s := lipgloss.NewStyle()
 			if col != last {
-				s = s.PaddingRight(3)
+				s = s.PaddingRight(2)
 			}
 			if row == table.HeaderRow {
 				return s.Inherit(stHeader)
@@ -320,6 +318,19 @@ func fit(t *table.Table, width int) string {
 
 const barWidth = 8
 
+// planCell is the plan's badge, or else its size when known.
+func planCell(sz sizeInfo) string {
+	switch {
+	case sz.Label != "":
+		return badge(sz.Label)
+	case sz.Source == sizeSet:
+		return stDim.Render(fmtSize(sz.Size))
+	case sz.Source == sizeMeasured:
+		return stDim.Render("~" + fmtSize(sz.Size))
+	}
+	return ""
+}
+
 // leftCell renders the weekly budget left: a bar and a percent.
 func leftCell(left float64, dim bool) string {
 	pct := fmt.Sprintf("%3.0f%%", left)
@@ -333,7 +344,7 @@ func leftCell(left float64, dim bool) string {
 // (see standingOf), and a few summary lines. It fits 80 columns; long notes
 // wrap inside their column on narrower terminals.
 func renderLs(rows []lsRow, now time.Time, width int) string {
-	t := lsTable("ACCOUNT", "LEFT", "NEXT", "NOTES")
+	t := lsTable("ACCOUNT", "PLAN", "LEFT", "NEXT", "NOTES")
 	var urgent []lsRow
 	var firstBack *lsRow
 	for i, r := range rows {
@@ -366,10 +377,15 @@ func renderLs(rows []lsRow, now time.Time, width int) string {
 			left = stDim.Render(strings.Repeat(" ", barWidth) + "     —")
 			next = stDim.Render("not checked yet")
 		default:
+			// "problem; what to do": the problem here, the fix in the notes.
+			problem, fix, _ := strings.Cut(r.Usage.Error, "; ")
 			left = strings.Repeat(" ", barWidth) + "  " + stRed.Render("   ✗")
-			next = stRed.Render(r.Usage.Error)
+			next = stRed.Render(problem)
+			if fix != "" {
+				st.Fix = fix
+			}
 		}
-		t.Row(name(r.Account.Name), left, next, notesFor(r, st, now))
+		t.Row(name(r.Account.Name), planCell(r.Size), left, next, notesFor(r, st, now))
 	}
 
 	var b strings.Builder
@@ -393,7 +409,9 @@ func renderLs(rows []lsRow, now time.Time, width int) string {
 	why := func(r lsRow) string {
 		st := standingOf(r, now)
 		w := fmt.Sprintf("%.0f%% left", st.Left)
-		if r.Size.Source != sizeAssumed {
+		if r.Size.Label != "" {
+			w = fmt.Sprintf("%.0f%% of %s left", st.Left, strings.ToUpper(r.Size.Label))
+		} else if r.Size.Source != sizeAssumed {
 			w = fmt.Sprintf("%.0f%% of a %s plan left", st.Left, fmtSize(r.Size.Size))
 		}
 		if !st.ResetsAt.IsZero() {
@@ -493,6 +511,7 @@ type lsJSON struct {
 	NextAt         *time.Time         `json:"next_at,omitempty"` // weekly reset, or when back
 	UseFirst       bool               `json:"use_first"`
 	Score          float64            `json:"score"`
+	Plan           string             `json:"plan,omitempty"`
 	PlanSize       float64            `json:"plan_size"`
 	PlanSizeFrom   string             `json:"plan_size_from"` // set | measured | assumed
 	MeasuredWeekly float64            `json:"measured_weekly_usd,omitempty"`
@@ -515,7 +534,7 @@ func toJSON(r lsRow, now time.Time) lsJSON {
 		Account: r.Account.Name, Kind: "token", Default: r.Default, Current: r.Current, Sessions: r.Sessions,
 		Status:   [...]string{"usable", "out", "unknown", "failing"}[st.Group],
 		UseFirst: st.Urgent, Score: math.Round(st.Score*1e4) / 1e4,
-		PlanSize: math.Round(r.Size.Size*10) / 10, PlanSizeFrom: [...]string{"assumed", "measured", "set"}[r.Size.Source],
+		Plan: r.Size.Label, PlanSize: math.Round(r.Size.Size*10) / 10, PlanSizeFrom: [...]string{"assumed", "measured", "set"}[r.Size.Source],
 		MeasuredWeekly: math.Round(r.Size.Weekly*100) / 100,
 		Windows:        map[string]winJSON{},
 	}

@@ -2,6 +2,7 @@ package clx
 
 import (
 	"fmt"
+	"image/color"
 	"math"
 	"os"
 	"strings"
@@ -43,6 +44,25 @@ func hint(format string, a ...any) {
 func name(s string) string { return stBold.Render(s) }
 
 func code(s string) string { return stCyan.Render(s) }
+
+// badgeColors gives well-known plans their own badge color.
+var badgeColors = map[string]color.Color{
+	"pro": lipgloss.Blue, "max": lipgloss.Magenta, "ultra": lipgloss.Yellow,
+	"team": lipgloss.Green, "enterprise": lipgloss.Cyan,
+}
+
+// badge renders a plan name as a bold colored label: ULTRA. Foreground
+// only: backgrounds do not show in every terminal theme or screenshot.
+func badge(label string) string {
+	if label == "" {
+		return ""
+	}
+	c, ok := badgeColors[label]
+	if !ok {
+		c = lipgloss.White
+	}
+	return lipgloss.NewStyle().Foreground(c).Bold(true).Render(strings.ToUpper(label))
+}
 
 // leftStyle colors a "percent left" figure: plenty, getting low, almost out.
 func leftStyle(left float64) lipgloss.Style {

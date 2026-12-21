@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,20 +16,32 @@ import (
 
 // Accounts can be on plans of different sizes, so "61% left" means more on
 // a big plan than on a small one. clx compares accounts by capacity left:
-// percent left × plan size. A size comes from, in order:
+// percent left × plan size. Each account can have a plan name (shown as a
+// badge: PRO, MAX, ULTRA…) and a size. A size comes from, in order:
 //
-//  1. what you set with `clx plan <account> <size>` (relative: 1, 5, 20…);
+//  1. what you set for the account: `clx plan work 20` (relative: smallest
+//     plan 1), or set for another account on the same plan;
 //  2. what clx measured: running sessions report both their estimated cost
 //     and the account's weekly percent, so cost per percent gives the size
-//     of the weekly limit (as API-price dollars), converted to the same
-//     relative scale;
+//     of the weekly limit (in API-price dollars). Accounts on the same plan
+//     share their measurements. Converted to the relative scale through an
+//     account with a set size, or the smallest of two or more measured;
 //  3. otherwise the typical size of the other accounts.
+
+// planInfo is what `clx plan` stores for an account.
+type planInfo struct {
+	Size  float64 // 0: not set
+	Label string  // "": none
+}
+
+var labelRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,11}$`)
 
 func plansFile() string { return filepath.Join(cfg.ConfigDir, "plans") }
 
-// loadPlans returns the sizes set with `clx plan`.
-func loadPlans() map[string]float64 {
-	out := map[string]float64{}
+// loadPlans returns what was set with `clx plan`. The file is
+// name<TAB>size[<TAB>label]; size 0 means not set.
+func loadPlans() map[string]planInfo {
+	out := map[string]planInfo{}
 	f, err := os.Open(plansFile())
 	if err != nil {
 		return out
@@ -36,23 +49,35 @@ func loadPlans() map[string]float64 {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		name, size, ok := strings.Cut(sc.Text(), "\t")
-		if v, err := strconv.ParseFloat(size, 64); ok && err == nil && v > 0 && knownName(name) {
-			out[name] = v
+		parts := strings.Split(sc.Text(), "\t")
+		if len(parts) < 2 || !knownName(parts[0]) {
+			continue
+		}
+		var p planInfo
+		if v, err := strconv.ParseFloat(parts[1], 64); err == nil && v > 0 && v <= 1000 {
+			p.Size = v
+		}
+		if len(parts) > 2 && labelRE.MatchString(parts[2]) {
+			p.Label = parts[2]
+		}
+		if p.Size > 0 || p.Label != "" {
+			out[parts[0]] = p
 		}
 	}
 	return out
 }
 
-func savePlans(plans map[string]float64) error {
+func savePlans(plans map[string]planInfo) error {
 	names := make([]string, 0, len(plans))
-	for n := range plans {
-		names = append(names, n)
+	for n, p := range plans {
+		if p.Size > 0 || p.Label != "" {
+			names = append(names, n)
+		}
 	}
 	slices.Sort(names)
 	var b strings.Builder
 	for _, n := range names {
-		fmt.Fprintf(&b, "%s\t%s\n", n, strconv.FormatFloat(plans[n], 'f', -1, 64))
+		fmt.Fprintf(&b, "%s\t%s\t%s\n", n, strconv.FormatFloat(plans[n].Size, 'f', -1, 64), plans[n].Label)
 	}
 	if err := ensurePrivateDir(cfg.ConfigDir); err != nil {
 		return err
@@ -152,38 +177,71 @@ type sizeInfo struct {
 	Size   float64 // relative: comparable across accounts
 	Source sizeSource
 	Weekly float64 // measured weekly limit in API-price dollars, if any
+	Label  string  // plan name, if set
 }
 
-// sizes works out every account's relative size. Measured dollars are put
-// on the scale of the sizes you set, using accounts that have both; with no
-// sizes set, the smallest measured account counts as 1.
-func sizes(names []string, set map[string]float64, measured map[string]float64) map[string]sizeInfo {
-	out := map[string]sizeInfo{}
-	var ratios, measuredVals []float64
+// sizes works out every account's relative size (see the top of this file).
+func sizes(names []string, plans map[string]planInfo, measured map[string]float64) map[string]sizeInfo {
+	byLabel := func(label string, pick func(n string) (float64, bool)) (float64, bool) {
+		var v []float64
+		for _, n := range names {
+			if plans[n].Label == label {
+				if x, ok := pick(n); ok {
+					v = append(v, x)
+				}
+			}
+		}
+		if label == "" || len(v) == 0 {
+			return 0, false
+		}
+		return median(v), true
+	}
+	setSize := func(n string) (float64, bool) { return plans[n].Size, plans[n].Size > 0 }
+	measuredOf := func(n string) (float64, bool) { return measured[n], measured[n] > 0 }
+
+	explicit, weekly := map[string]float64{}, map[string]float64{}
 	for _, n := range names {
-		if m, ok := measured[n]; ok {
-			measuredVals = append(measuredVals, m)
-			if s, ok := set[n]; ok {
+		if s, ok := setSize(n); ok {
+			explicit[n] = s
+		} else if s, ok := byLabel(plans[n].Label, setSize); ok {
+			explicit[n] = s
+		}
+		if m, ok := measuredOf(n); ok {
+			weekly[n] = m
+		} else if m, ok := byLabel(plans[n].Label, measuredOf); ok {
+			weekly[n] = m
+		}
+	}
+
+	unit := 0.0 // API-price dollars per week for size 1
+	var ratios, distinct []float64
+	for _, n := range names {
+		if m, ok := measured[n]; ok && m > 0 {
+			if s, ok := explicit[n]; ok {
 				ratios = append(ratios, m/s)
+			}
+			if !slices.Contains(distinct, m) {
+				distinct = append(distinct, m)
 			}
 		}
 	}
-	unit := 0.0 // API-price dollars per week for size 1
 	switch {
 	case len(ratios) > 0:
 		unit = median(ratios)
-	case len(set) == 0 && len(measuredVals) >= 2:
-		// One measured account alone has nothing to be compared with.
-		unit = slices.Min(measuredVals)
+	case len(explicit) == 0 && len(distinct) >= 2:
+		// One measurement alone has nothing to be compared with.
+		unit = slices.Min(distinct)
 	}
+
+	out := map[string]sizeInfo{}
 	var known []float64
 	for _, n := range names {
-		info := sizeInfo{Weekly: measured[n]}
-		switch s, isSet := set[n]; {
-		case isSet:
-			info.Size, info.Source = s, sizeSet
-		case measured[n] > 0 && unit > 0:
-			info.Size, info.Source = measured[n]/unit, sizeMeasured
+		info := sizeInfo{Weekly: weekly[n], Label: plans[n].Label}
+		switch {
+		case explicit[n] > 0:
+			info.Size, info.Source = explicit[n], sizeSet
+		case weekly[n] > 0 && unit > 0:
+			info.Size, info.Source = weekly[n]/unit, sizeMeasured
 		}
 		if info.Source != sizeAssumed {
 			known = append(known, info.Size)

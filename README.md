@@ -4,7 +4,7 @@ Run Claude Code on several accounts. See how much each has left, and move a
 running session to another account without logging out. Settings, skills,
 memory and history stay the same.
 
-<img src="docs/ls.svg" alt="clx ls: each account's weekly usage left, when it resets or is back, best first" width="677">
+<img src="docs/ls.svg" alt="clx ls: each account's weekly usage left, when it resets or is back, best first" width="618">
 
 ## Install
 
@@ -40,7 +40,7 @@ clx [-A <account|best>] [options]   start Claude Code
 ! clx which                         this session's account
 
 clx ls [--cached] [--json]          accounts and what each has left
-clx plan [<account> <size|auto>]    plan sizes, to compare accounts fairly
+clx plan [<account> <name> <size>]  each account's plan (badge) and size
 clx queue [<account>…|off]          auto-switch on a usage limit, in this order
 clx add | remove | test <account>   manage accounts
 clx send <account> --to <code>      encrypt an account for another Mac
@@ -62,8 +62,10 @@ clx default [<account>]             account new sessions start on
 - `clx ls` checks every account (one tiny request each, about $0.001).
   `--cached` shows the last figures; running sessions keep them current.
 
-Plan sizes are relative: `clx plan work 20` means 20 times your smallest plan.
-Without one, clx measures it from your sessions' cost and weekly usage.
+Name each account's plan to get a badge, and give it a size so accounts
+compare fairly: `clx plan work ultra 20` means Ultra, 20 times your smallest
+plan. Accounts on the same plan share the size. Without one, clx measures it
+from your sessions' cost and weekly usage.
 
 ## Auto-switch
 
