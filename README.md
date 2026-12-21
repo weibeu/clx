@@ -4,7 +4,7 @@ Run Claude Code on several accounts. See how much each has left, and move a
 running session to another account without logging out. Settings, skills,
 memory and history stay the same.
 
-<img src="docs/ls.svg" alt="clx ls: each account's weekly usage left, when it resets or is back, best first" width="618">
+<img src="docs/ls.svg" alt="clx ls: each account's weekly usage left, when it resets or is back, best first" width="560">
 
 ## Install
 
@@ -40,7 +40,6 @@ clx [-A <account|best>] [options]   start Claude Code
 ! clx which                         this session's account
 
 clx ls [--cached] [--json]          accounts and what each has left
-clx plan [<account> <name> <size>]  each account's plan (badge) and size
 clx queue [<account>…|off]          auto-switch on a usage limit, in this order
 clx add | remove | test <account>   manage accounts
 clx send <account> --to <code>      encrypt an account for another Mac
@@ -52,20 +51,15 @@ clx default [<account>]             account new sessions start on
 
 - **LEFT** is the weekly limit. The 5-hour limit only shows when it's nearly
   used up or hit.
-- Ranking: usage left × plan size, over the time to the weekly reset. Usage
-  you don't use by the reset is lost, so 20%+ left with a reset within a day
-  is marked **use first**.
+- Ranking: usage left over the time to the weekly reset. Usage you don't use
+  by the reset is lost, so 20%+ left with a reset within a day is marked
+  **use first**.
 - Accounts other sessions already use rank a little lower.
 - Moving a session costs a cold start (the prompt cache stays with the old
   account), so clx only moves to accounts with 25%+ weekly and 30%+ 5-hour
   left, and tells you to stay while yours has that much.
 - `clx ls` checks every account (one tiny request each, about $0.001).
   `--cached` shows the last figures; running sessions keep them current.
-
-Name each account's plan to get a badge, and give it a size so accounts
-compare fairly: `clx plan work ultra 20` means Ultra, 20 times your smallest
-plan. Accounts on the same plan share the size. Without one, clx measures it
-from your sessions' cost and weekly usage.
 
 ## Auto-switch
 

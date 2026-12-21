@@ -98,9 +98,8 @@ type standing struct {
 	Urgent   bool        // usable, plenty left, weekly reset within a day
 }
 
-// standingOf ranks an account by capacity it would otherwise lose: what it
-// has left, scaled by its plan size, spread over the time until its weekly
-// limit resets (unused capacity is gone at the reset). So an account with a
+// standingOf ranks an account by usage it would otherwise lose: what it has
+// left, spread over the time until its weekly limit resets (unused capacity is gone at the reset). So an account with a
 // lot left that resets soon comes first. Accounts that other sessions
 // already use count a little less, and ones whose 5-hour limit is nearly
 // used up much less, since they will stop soon.
@@ -133,11 +132,7 @@ func standingOf(r lsRow, now time.Time) standing {
 	if !week.ResetsAt.IsZero() {
 		hours = week.ResetsAt.Sub(now).Hours()
 	}
-	size := r.Size.Size
-	if size <= 0 {
-		size = 1
-	}
-	s.Score = size * week.Left / 100 / math.Max(hours, minHorizon)
+	s.Score = week.Left / 100 / math.Max(hours, minHorizon)
 	others := r.Sessions
 	if r.Current {
 		others--
@@ -193,7 +188,6 @@ func bestRow(rows []lsRow, now time.Time, skip string) (lsRow, bool) {
 type lsRow struct {
 	Account  account
 	Usage    *snapshot
-	Size     sizeInfo
 	Current  bool // the session this command runs in
 	Default  bool
 	Sessions int // running clx sessions on this account
@@ -213,21 +207,11 @@ func gatherRows() ([]lsRow, error) {
 	for _, a := range liveInstances() {
 		counts[a]++
 	}
-	names := make([]string, 0, len(accts))
-	measured := map[string]float64{}
-	for _, a := range accts {
-		names = append(names, a.Name)
-		if m, ok := measuredWeekly(a.Name); ok {
-			measured[a.Name] = m
-		}
-	}
-	sz := sizes(names, loadPlans(), measured)
 	rows := make([]lsRow, 0, len(accts))
 	for _, a := range accts {
 		rows = append(rows, lsRow{
 			Account:  a,
 			Usage:    loadSnapshot(a.Name),
-			Size:     sz[a.Name],
 			Current:  a.Name == cur,
 			Default:  a.Name == def,
 			Sessions: counts[a.Name],
@@ -318,19 +302,6 @@ func fit(t *table.Table, width int) string {
 
 const barWidth = 8
 
-// planCell is the plan's badge, or else its size when known.
-func planCell(sz sizeInfo) string {
-	switch {
-	case sz.Label != "":
-		return badge(sz.Label)
-	case sz.Source == sizeSet:
-		return stDim.Render(fmtSize(sz.Size))
-	case sz.Source == sizeMeasured:
-		return stDim.Render("~" + fmtSize(sz.Size))
-	}
-	return ""
-}
-
 // leftCell renders the weekly budget left: a bar and a percent.
 func leftCell(left float64, dim bool) string {
 	pct := fmt.Sprintf("%3.0f%%", left)
@@ -344,7 +315,7 @@ func leftCell(left float64, dim bool) string {
 // (see standingOf), and a few summary lines. It fits 80 columns; long notes
 // wrap inside their column on narrower terminals.
 func renderLs(rows []lsRow, now time.Time, width int) string {
-	t := lsTable("ACCOUNT", "PLAN", "LEFT", "NEXT", "NOTES")
+	t := lsTable("ACCOUNT", "LEFT", "NEXT", "NOTES")
 	var urgent []lsRow
 	var firstBack *lsRow
 	for i, r := range rows {
@@ -385,7 +356,7 @@ func renderLs(rows []lsRow, now time.Time, width int) string {
 				st.Fix = fix
 			}
 		}
-		t.Row(name(r.Account.Name), planCell(r.Size), left, next, notesFor(r, st, now))
+		t.Row(name(r.Account.Name), left, next, notesFor(r, st, now))
 	}
 
 	var b strings.Builder
@@ -409,11 +380,6 @@ func renderLs(rows []lsRow, now time.Time, width int) string {
 	why := func(r lsRow) string {
 		st := standingOf(r, now)
 		w := fmt.Sprintf("%.0f%% left", st.Left)
-		if r.Size.Label != "" {
-			w = fmt.Sprintf("%.0f%% of %s left", st.Left, strings.ToUpper(r.Size.Label))
-		} else if r.Size.Source != sizeAssumed {
-			w = fmt.Sprintf("%.0f%% of a %s plan left", st.Left, fmtSize(r.Size.Size))
-		}
 		if !st.ResetsAt.IsZero() {
 			w += ", resets in " + fmtIn(st.ResetsAt.Sub(now))
 		}
@@ -499,26 +465,22 @@ func statusLine(acct string, windows map[string]window, now time.Time, color boo
 
 // lsJSON is the machine-readable form of one `clx ls` row.
 type lsJSON struct {
-	Account        string             `json:"account"`
-	Kind           string             `json:"kind"` // login | token
-	Email          string             `json:"email,omitempty"`
-	TokenExpires   *time.Time         `json:"token_expires,omitempty"`
-	Default        bool               `json:"default"`
-	Current        bool               `json:"current"`
-	Sessions       int                `json:"sessions"`
-	Status         string             `json:"status"` // usable | out | unknown | failing
-	LeftPercent    *float64           `json:"left_percent,omitempty"`
-	NextAt         *time.Time         `json:"next_at,omitempty"` // weekly reset, or when back
-	UseFirst       bool               `json:"use_first"`
-	Score          float64            `json:"score"`
-	Plan           string             `json:"plan,omitempty"`
-	PlanSize       float64            `json:"plan_size"`
-	PlanSizeFrom   string             `json:"plan_size_from"` // set | measured | assumed
-	MeasuredWeekly float64            `json:"measured_weekly_usd,omitempty"`
-	Updated        *time.Time         `json:"updated,omitempty"`
-	Error          string             `json:"error,omitempty"`
-	ExtraUsage     bool               `json:"extra_usage"`
-	Windows        map[string]winJSON `json:"windows"`
+	Account      string             `json:"account"`
+	Kind         string             `json:"kind"` // login | token
+	Email        string             `json:"email,omitempty"`
+	TokenExpires *time.Time         `json:"token_expires,omitempty"`
+	Default      bool               `json:"default"`
+	Current      bool               `json:"current"`
+	Sessions     int                `json:"sessions"`
+	Status       string             `json:"status"` // usable | out | unknown | failing
+	LeftPercent  *float64           `json:"left_percent,omitempty"`
+	NextAt       *time.Time         `json:"next_at,omitempty"` // weekly reset, or when back
+	UseFirst     bool               `json:"use_first"`
+	Score        float64            `json:"score"`
+	Updated      *time.Time         `json:"updated,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	ExtraUsage   bool               `json:"extra_usage"`
+	Windows      map[string]winJSON `json:"windows"`
 }
 
 type winJSON struct {
@@ -534,9 +496,7 @@ func toJSON(r lsRow, now time.Time) lsJSON {
 		Account: r.Account.Name, Kind: "token", Default: r.Default, Current: r.Current, Sessions: r.Sessions,
 		Status:   [...]string{"usable", "out", "unknown", "failing"}[st.Group],
 		UseFirst: st.Urgent, Score: math.Round(st.Score*1e4) / 1e4,
-		Plan: r.Size.Label, PlanSize: math.Round(r.Size.Size*10) / 10, PlanSizeFrom: [...]string{"assumed", "measured", "set"}[r.Size.Source],
-		MeasuredWeekly: math.Round(r.Size.Weekly*100) / 100,
-		Windows:        map[string]winJSON{},
+		Windows: map[string]winJSON{},
 	}
 	if st.Group == groupUsable || st.Group == groupOut {
 		left := st.Left

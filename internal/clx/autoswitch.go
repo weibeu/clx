@@ -37,7 +37,7 @@ func roomy(st standing) bool { return worthSwitching(st) }
 // switchTarget picks the account to move a session to from current. With a
 // queue, accounts are tried in its order, starting after current; without
 // one, best ranked first. It takes the first with enough room, or failing
-// that the usable account with the most capacity left.
+// that the usable account with the most left.
 func switchTarget(rows []lsRow, now time.Time, current string, queue []string) (lsRow, bool) {
 	var order []lsRow
 	if len(queue) > 0 {
@@ -64,8 +64,8 @@ func switchTarget(rows []lsRow, now time.Time, current string, queue []string) (
 	most, found := 0.0, false
 	for _, r := range order {
 		st := standingOf(r, now)
-		if room := st.Left * max(r.Size.Size, 1); r.Account.Name != current && st.Group == groupUsable && room > most {
-			best, most, found = r, room, true
+		if r.Account.Name != current && st.Group == groupUsable && st.Left > most {
+			best, most, found = r, st.Left, true
 		}
 	}
 	return best, found

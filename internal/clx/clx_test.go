@@ -204,8 +204,8 @@ func TestRanking(t *testing.T) {
 	week := func(used float64, resetIn time.Duration) map[string]window {
 		return map[string]window{"seven_day": {Used: f(used), ResetsAt: in(resetIn)}}
 	}
-	row := func(n string, w map[string]window, size float64) lsRow {
-		return lsRow{Account: account{Name: n}, Usage: &snapshot{Windows: w}, Size: sizeInfo{Size: size, Source: sizeSet}}
+	row := func(n string, w map[string]window) lsRow {
+		return lsRow{Account: account{Name: n}, Usage: &snapshot{Windows: w}}
 	}
 	first := func(rows ...lsRow) string {
 		sortByStanding(rows, now)
@@ -213,139 +213,43 @@ func TestRanking(t *testing.T) {
 	}
 
 	// The weekly limit is the budget, even when a 5-hour limit is reported.
-	pro := row("pro", map[string]window{"five_hour": {Used: f(8), ResetsAt: in(time.Hour)}, "seven_day": {Used: f(2), ResetsAt: in(120 * time.Hour)}}, 1)
+	pro := row("pro", map[string]window{"five_hour": {Used: f(8), ResetsAt: in(time.Hour)}, "seven_day": {Used: f(2), ResetsAt: in(120 * time.Hour)}})
 	if st := standingOf(pro, now); st.Left != 98 || st.Group != groupUsable {
 		t.Errorf("pro account: left %v group %v, want weekly 98 usable", st.Left, st.Group)
 	}
 
-	if got := first(row("small", week(20, 144*time.Hour), 1), row("big", week(70, 144*time.Hour), 20)); got != "big" {
-		t.Errorf("plan size: %s first, want big (30%% of 20× beats 80%% of 1×)", got)
-	}
-	soon := row("soon", week(60, 10*time.Hour), 1)
-	if got := first(row("later", week(40, 120*time.Hour), 1), soon); got != "soon" {
+	soon := row("soon", week(60, 10*time.Hour))
+	if got := first(row("later", week(40, 120*time.Hour)), soon); got != "soon" {
 		t.Errorf("use it or lose it: %s first, want soon", got)
 	}
 	if !standingOf(soon, now).Urgent {
 		t.Error("40% left resetting in 10h should be flagged use first")
 	}
-	if standingOf(row("little", week(90, 10*time.Hour), 1), now).Urgent {
+	if standingOf(row("little", week(90, 10*time.Hour)), now).Urgent {
 		t.Error("10% left is not worth flagging")
 	}
-	busy := row("busy", week(40, 100*time.Hour), 1)
+	busy := row("busy", week(40, 100*time.Hour))
 	busy.Sessions = 2
-	if got := first(busy, row("idle", week(40, 100*time.Hour), 1)); got != "idle" {
+	if got := first(busy, row("idle", week(40, 100*time.Hour))); got != "idle" {
 		t.Errorf("sessions: %s first, want idle", got)
 	}
-	cur := row("cur", week(40, 100*time.Hour), 1)
+	cur := row("cur", week(40, 100*time.Hour))
 	cur.Sessions, cur.Current = 1, true
-	if s1, s2 := standingOf(cur, now).Score, standingOf(row("x", week(40, 100*time.Hour), 1), now).Score; s1 != s2 {
+	if s1, s2 := standingOf(cur, now).Score, standingOf(row("x", week(40, 100*time.Hour)), now).Score; s1 != s2 {
 		t.Errorf("this session should not count against its own account: %v vs %v", s1, s2)
 	}
-	throttled := row("throttled", map[string]window{"five_hour": {Used: f(95), ResetsAt: in(time.Hour)}, "seven_day": {Used: f(10), ResetsAt: in(100 * time.Hour)}}, 1)
-	if got := first(throttled, row("fresh", week(50, 100*time.Hour), 1)); got != "fresh" {
+	throttled := row("throttled", map[string]window{"five_hour": {Used: f(95), ResetsAt: in(time.Hour)}, "seven_day": {Used: f(10), ResetsAt: in(100 * time.Hour)}})
+	if got := first(throttled, row("fresh", week(50, 100*time.Hour))); got != "fresh" {
 		t.Errorf("5-hour nearly used up: %s first, want fresh", got)
 	}
-	paused := row("paused", map[string]window{"five_hour": {Used: f(100), ResetsAt: in(time.Hour), Status: "rejected"}, "seven_day": {Used: f(10), ResetsAt: in(100 * time.Hour)}}, 1)
+	paused := row("paused", map[string]window{"five_hour": {Used: f(100), ResetsAt: in(time.Hour), Status: "rejected"}, "seven_day": {Used: f(10), ResetsAt: in(100 * time.Hour)}})
 	if st := standingOf(paused, now); st.Group != groupOut || st.BackFor != "5-hour" || st.Left != 90 {
 		t.Errorf("5-hour limit hit: %+v", st)
 	}
 
-	rows := []lsRow{busy, row("idle", week(40, 100*time.Hour), 1)}
+	rows := []lsRow{busy, row("idle", week(40, 100*time.Hour))}
 	if best, ok := bestRow(rows, now, "idle"); !ok || best.Account.Name != "busy" {
 		t.Errorf("bestRow skipping idle = %q, %v", best.Account.Name, ok)
-	}
-}
-
-func TestSizes(t *testing.T) {
-	names := []string{"a", "b", "c", "d"}
-	sz := func(v float64) planInfo { return planInfo{Size: v} }
-	// a is set to 1 and measured at $100/week, so $100 is size 1: c measured
-	// at $500 is ~5. d is unknown: the typical (median) size.
-	got := sizes(names, map[string]planInfo{"a": sz(1), "b": sz(20)}, map[string]float64{"a": 100, "c": 500})
-	if got["a"].Size != 1 || got["b"].Size != 20 || got["c"].Size != 5 || got["c"].Source != sizeMeasured {
-		t.Errorf("sizes = %+v", got)
-	}
-	if got["d"].Source != sizeAssumed || got["d"].Size != 5 {
-		t.Errorf("unknown account should get the typical size 5: %+v", got["d"])
-	}
-	// Nothing set: the smallest measured account is 1.
-	got = sizes(names, nil, map[string]float64{"a": 100, "c": 400})
-	if got["a"].Size != 1 || got["c"].Size != 4 {
-		t.Errorf("relative to smallest: %+v", got)
-	}
-	if got := sizes(names, nil, nil); got["a"].Size != 1 || got["a"].Source != sizeAssumed {
-		t.Errorf("nothing known: %+v", got["a"])
-	}
-	// One measured account and nothing set: nothing to compare it with.
-	if got := sizes(names, nil, map[string]float64{"a": 2200}); got["a"].Source != sizeAssumed || got["a"].Weekly != 2200 {
-		t.Errorf("a lone measurement is no size: %+v", got["a"])
-	}
-
-	// Accounts on the same plan share a size, set or measured.
-	plans := map[string]planInfo{
-		"a": {Label: "pro", Size: 1}, "b": {Label: "pro"},
-		"c": {Label: "ultra"}, "d": {Label: "ultra"},
-	}
-	got = sizes(names, plans, map[string]float64{"a": 100, "c": 2000})
-	if got["b"].Size != 1 || got["b"].Source != sizeSet {
-		t.Errorf("b shares pro's set size 1: %+v", got["b"])
-	}
-	if got["d"].Size != 20 || got["d"].Source != sizeMeasured || got["d"].Label != "ultra" {
-		t.Errorf("d shares ultra's measured $2000 = 20×: %+v", got["d"])
-	}
-}
-
-func TestSetPlan(t *testing.T) {
-	setup(t)
-	must(t, saveAccounts([]account{{Name: "work", Expires: time.Now().Add(time.Hour)}}))
-	must(t, setPlan("work", []string{"Ultra", "20"}))
-	if p := loadPlans()["work"]; p.Label != "ultra" || p.Size != 20 {
-		t.Errorf("after ultra 20: %+v", p)
-	}
-	must(t, setPlan("work", []string{"auto"}))
-	if p := loadPlans()["work"]; p.Label != "ultra" || p.Size != 0 {
-		t.Errorf("auto keeps the plan, drops the size: %+v", p)
-	}
-	must(t, setPlan("work", []string{"none"}))
-	if _, ok := loadPlans()["work"]; ok {
-		t.Error("none forgets everything")
-	}
-	if err := setPlan("work", []string{"-1"}); err == nil {
-		t.Error("accepted a nonsense size")
-	}
-}
-
-func TestLearn(t *testing.T) {
-	setup(t)
-	now := time.Unix(1_800_000_000, 0)
-	reset := now.Add(100 * time.Hour).Unix()
-	steps := []struct {
-		sid        string
-		cost, used float64
-		reset      int64
-	}{
-		{"s1", 0, 10, reset},         // baseline
-		{"s1", 2, 12, reset},         // +$2, +2%
-		{"s1", 2, 12, reset},         // no change
-		{"s1", 5, 14, reset},         // +$3, +2%
-		{"s1", 1, 14, reset},         // /clear: cost dropped, rebaseline
-		{"s1", 2, 15, reset},         // +$1, +1%
-		{"s2", 9, 30, reset + 99999}, // new session: baseline only
-	}
-	for _, st := range steps {
-		must(t, learn("work", st.sid, st.cost, st.used, st.reset, now))
-	}
-	l := loadLearning("work")
-	if l.Cost != 6 || l.Used != 5 {
-		t.Fatalf("learned $%v over %v%%, want $6 over 5%%", l.Cost, l.Used)
-	}
-	if w, ok := measuredWeekly("work"); !ok || w != 120 {
-		t.Errorf("measured weekly = %v, %v; want $120", w, ok)
-	}
-	must(t, learn("other", "x", 0, 0, reset, now))
-	must(t, learn("other", "x", 1, 2, reset, now))
-	if _, ok := measuredWeekly("other"); ok {
-		t.Error("2% seen is too little to measure")
 	}
 }
 
@@ -546,7 +450,7 @@ func TestSwitchTarget(t *testing.T) {
 		if shortUsed >= 0 {
 			w["five_hour"] = window{Used: f(shortUsed), ResetsAt: in(2 * time.Hour)}
 		}
-		return lsRow{Account: account{Name: n}, Usage: &snapshot{Windows: w}, Size: sizeInfo{Size: 1}}
+		return lsRow{Account: account{Name: n}, Usage: &snapshot{Windows: w}}
 	}
 	out := row("cur", 100, -1)
 	out.Usage.Windows["seven_day"] = window{Used: f(100), ResetsAt: in(10 * time.Hour), Status: "rejected"}

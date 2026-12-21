@@ -129,23 +129,7 @@ json=$("$CLX" ls --cached --json)
 check "ls --json is valid and carries what is left" jq -e '.[] | select(.account == "alpha") | .windows.seven_day.left_percent == 61' <<<"$json"
 check "ls --json carries errors" jq -e '.[] | select(.account == "main") | .error | test("subscription")' <<<"$json"
 
-echo "plans and best"
-"$CLX" plan alpha 20 2>/dev/null
-check "plan sets a size" grep -qF "alpha	20" "$CLX_CONFIG_DIR/plans"
-check "plan shows it" grep -qE 'alpha +20×' <<<"$("$CLX" plan)"
-check "plan rejects nonsense" bash -c '! "$CLX" plan alpha "@@"'
-"$CLX" plan alpha auto 2>/dev/null
-check "plan auto forgets it" bash -c '! grep -q alpha "$CLX_CONFIG_DIR/plans"'
-reset_run
-for step in '{"session_id":"s1","cost":{"total_cost_usd":0},"rate_limits":{"seven_day":{"used_percentage":10,"resets_at":4102444800}}}' \
-	'{"session_id":"s1","cost":{"total_cost_usd":3},"rate_limits":{"seven_day":{"used_percentage":13,"resets_at":4102444800}}}' \
-	'{"session_id":"s1","cost":{"total_cost_usd":6},"rate_limits":{"seven_day":{"used_percentage":16,"resets_at":4102444800}}}'; do
-	printf 'statusline %s\n' "$step" >"$STUB_DIR/actions"
-	"$CLX" -A alpha 2>/dev/null
-done
-check "sessions measure the plan size (\$6 for 6% = \$100 a week)" grep -qE 'alpha .*~\$100/week' <<<"$("$CLX" plan)"
-"$CLX" plan alpha ultra 2>/dev/null
-check "a plan name shows as a badge in ls" grep -qE '^alpha +ULTRA ' <<<"$("$CLX" ls --cached)"
+echo "best"
 reset_run
 echo exit >"$STUB_DIR/actions"
 "$CLX" -A best 2>"$STUB_DIR/err"
@@ -233,7 +217,6 @@ check "the token is never printed" bash -c '! grep -rqF "$0" "$1" "$2" <<<"$3$4"
 onB receive "$msg" 2>"$B/err2"
 check "receive saves the account" test "$(cat "$B/kc/clx-account__alpha")" = "$TOK_A"
 check "with its name and expiry" grep -q "^alpha	" "$B/config/accounts"
-check "and its plan" grep -q "^alpha	.*	ultra$" "$B/config/plans"
 check "and deletes the one-time key" test ! -e "$B/kc/clx-receive__pending"
 check "a used message is refused" bash -c 'STUB_DIR=$1 CLX_CONFIG_DIR=$1/config CLX_STATE_DIR=$1/state "$0" receive "$2" 2>&1 | grep -qi "no receive is pending"' "$CLX" "$B" "$msg"
 onB receive >/dev/null 2>&1

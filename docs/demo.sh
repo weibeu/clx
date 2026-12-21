@@ -50,7 +50,6 @@ usage personal "{\"five_hour\":{\"used\":12,\"resets_at\":$(at 14000)},\"seven_d
 usage side "{\"five_hour\":{\"used\":100,\"resets_at\":$(at 4800),\"status\":\"rejected\"},\"seven_day\":{\"used\":64,\"resets_at\":$(at 300000)}}"
 usage client "{\"seven_day\":{\"used\":100,\"resets_at\":$(at 191000),\"status\":\"rejected\"}}"
 usage team "{\"seven_day\":{\"used\":55,\"resets_at\":$(at 61000)}}"
-printf 'personal\t1\tpro\nwork\t5\tmax\nteam\t20\tultra\n' >"$CLX_CONFIG_DIR/plans"
 
 # Two running sessions on work; this command runs "inside" one of them.
 for i in 1 2; do
