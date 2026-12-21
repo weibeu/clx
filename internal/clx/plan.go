@@ -172,7 +172,8 @@ func sizes(names []string, set map[string]float64, measured map[string]float64) 
 	switch {
 	case len(ratios) > 0:
 		unit = median(ratios)
-	case len(set) == 0 && len(measuredVals) > 0:
+	case len(set) == 0 && len(measuredVals) >= 2:
+		// One measured account alone has nothing to be compared with.
 		unit = slices.Min(measuredVals)
 	}
 	var known []float64

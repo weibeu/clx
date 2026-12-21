@@ -275,6 +275,10 @@ func TestSizes(t *testing.T) {
 	if got := sizes(names, nil, nil); got["a"].Size != 1 || got["a"].Source != sizeAssumed {
 		t.Errorf("nothing known: %+v", got["a"])
 	}
+	// One measured account and nothing set: nothing to compare it with.
+	if got := sizes(names, nil, map[string]float64{"a": 2200}); got["a"].Source != sizeAssumed || got["a"].Weekly != 2200 {
+		t.Errorf("a lone measurement is no size: %+v", got["a"])
+	}
 }
 
 func TestLearn(t *testing.T) {

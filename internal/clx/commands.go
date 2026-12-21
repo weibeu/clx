@@ -443,14 +443,18 @@ func showPlans(only []string) error {
 		if len(only) > 0 && !slices.Contains(only, r.Account.Name) {
 			continue
 		}
-		from := [...]string{stDim.Render("assumed (typical)"), "measured", stGreen.Render("set")}[r.Size.Source]
+		from := [...]string{stDim.Render("not known"), "measured", stGreen.Render("set")}[r.Size.Source]
+		size := fmtSize(r.Size.Size)
+		if r.Size.Source == sizeAssumed {
+			size = stDim.Render("?")
+		}
 		measured := stDim.Render("not enough sessions yet")
 		if l := loadLearning(r.Account.Name); l.Used >= minLearnedPercent && l.Cost > 0 {
 			measured = fmt.Sprintf("~$%.0f a week at API prices", l.Cost/l.Used*100) + stDim.Render(fmt.Sprintf(" (from %.0f%% seen)", l.Used))
 		} else if l.Used > 0 {
 			measured = stDim.Render(fmt.Sprintf("%.0f%% seen so far; needs %d%%", l.Used, minLearnedPercent))
 		}
-		t.Row(name(r.Account.Name), fmtSize(r.Size.Size), from, measured)
+		t.Row(name(r.Account.Name), size, from, measured)
 	}
 	printOut(fit(t, terminalWidth()) + "\n\n" + stDim.Render("Set sizes with ") + code("clx plan <account> <size>") + stDim.Render(" (your smallest plan is 1).") + "\n")
 	return nil
