@@ -49,8 +49,9 @@ clx default [<account>]             account new sessions start on
 
 ## How it picks accounts
 
-- **LEFT** is the weekly limit. The 5-hour limit only shows when it's nearly
-  used up or hit.
+- **LEFT** is the weekly limit. In `clx ls` the 5-hour limit only shows
+  when it's nearly used up or hit; the status line always shows both:
+  `work · 7d 55% left (resets 3d 4h) · 5h 72% left (resets 2h 10m)`.
 - Ranking: usage left over the time to the weekly reset. Usage you don't use
   by the reset is lost, so 20%+ left with a reset within a day is marked
   **use first**.

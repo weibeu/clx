@@ -426,7 +426,8 @@ func renderLs(rows []lsRow, now time.Time, width int) string {
 //
 //	work · 55% left · resets in 3d 4h
 //	work · 55% left · resets in 18h · use first
-//	work · 5-hour limit · back in 40m
+//	work · 7d 55% left (resets 3d 4h) · 5h 72% left (resets 2h 10m)
+//	work · 5-hour limit · back in 40m · 7d 55% left
 //	side · out · back in 1d 2h
 func statusLine(acct string, windows map[string]window, now time.Time, color bool) string {
 	paint := func(st lipgloss.Style, s string) string {
@@ -439,24 +440,41 @@ func statusLine(acct string, windows map[string]window, now time.Time, color boo
 	st := standingOf(lsRow{Usage: &snapshot{Windows: windows}}, now)
 	switch st.Group {
 	case groupUsable:
-		parts = append(parts, paint(leftStyle(st.Left), fmt.Sprintf("%.0f%% left", st.Left)))
-		if !st.ResetsAt.IsZero() {
-			reset := "resets in " + fmtIn(st.ResetsAt.Sub(now))
-			if st.Urgent {
-				parts = append(parts, paint(stYellow, reset+" · use first"))
-			} else {
-				parts = append(parts, paint(stDim, reset))
+		if !st.Short.Known { // no 5-hour limit: just the weekly one
+			parts = append(parts, paint(leftStyle(st.Left), fmt.Sprintf("%.0f%% left", st.Left)))
+			if !st.ResetsAt.IsZero() {
+				reset := "resets in " + fmtIn(st.ResetsAt.Sub(now))
+				if st.Urgent {
+					parts = append(parts, paint(stYellow, reset+" · use first"))
+				} else {
+					parts = append(parts, paint(stDim, reset))
+				}
 			}
+			break
 		}
-		if st.Short.Known && st.Short.Left < shortLowLeft {
-			parts = append(parts, paint(stYellow, fmt.Sprintf("5h %.0f%% left", st.Short.Left)))
+		// Both limits, each with its own reset.
+		week := paint(leftStyle(st.Left), fmt.Sprintf("7d %.0f%% left", st.Left))
+		if !st.ResetsAt.IsZero() {
+			week += paint(stDim, " (resets "+fmtIn(st.ResetsAt.Sub(now))+")")
 		}
+		parts = append(parts, week)
+		if st.Urgent {
+			parts = append(parts, paint(stYellow, "use first"))
+		}
+		short := paint(leftStyle(st.Short.Left), fmt.Sprintf("5h %.0f%% left", st.Short.Left))
+		if !st.Short.ResetsAt.IsZero() {
+			short += paint(stDim, " (resets "+fmtIn(st.Short.ResetsAt.Sub(now))+")")
+		}
+		parts = append(parts, short)
 	case groupOut:
 		what := "out"
 		if st.BackFor == "5-hour" {
 			what = "5-hour limit"
 		}
 		parts = append(parts, paint(stRed, what), paint(stYellow, "back in "+fmtIn(st.ResetsAt.Sub(now))))
+		if st.BackFor == "5-hour" { // the weekly budget is still there
+			parts = append(parts, paint(leftStyle(st.Left), fmt.Sprintf("7d %.0f%% left", st.Left)))
+		}
 	}
 	return strings.Join(parts, paint(stDim, " · "))
 }

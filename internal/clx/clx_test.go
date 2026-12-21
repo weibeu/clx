@@ -116,16 +116,16 @@ func TestStatusLine(t *testing.T) {
 		windows map[string]window
 		want    string
 	}{
-		{"weekly is the budget", usable, "work · 55% left · resets in 3d 0h"},
+		{"both limits", usable, "work · 7d 55% left (resets 3d 0h) · 5h 76% left (resets 3h 0m)"},
 		{"resets soon with plenty left", map[string]window{"seven_day": {Used: f(40), ResetsAt: now.Add(10 * time.Hour).Unix()}}, "work · 60% left · resets in 10h 0m · use first"},
 		{"5-hour nearly used up", map[string]window{
 			"five_hour": {Used: f(92), ResetsAt: now.Add(time.Hour).Unix()},
 			"seven_day": {Used: f(45), ResetsAt: now.Add(3 * 24 * time.Hour).Unix()},
-		}, "work · 55% left · resets in 3d 0h · 5h 8% left"},
+		}, "work · 7d 55% left (resets 3d 0h) · 5h 8% left (resets 1h 0m)"},
 		{"5-hour limit hit", map[string]window{
 			"five_hour": {Used: f(100), ResetsAt: now.Add(80 * time.Minute).Unix(), Status: "rejected"},
 			"seven_day": {Used: f(45), ResetsAt: now.Add(3 * 24 * time.Hour).Unix()},
-		}, "work · 5-hour limit · back in 1h 20m"},
+		}, "work · 5-hour limit · back in 1h 20m · 7d 55% left"},
 		{"weekly limit hit", map[string]window{"seven_day": {Used: f(100), ResetsAt: now.Add(26 * time.Hour).Unix(), Status: "rejected"}}, "work · out · back in 1d 2h"},
 		{"no usage", nil, "work"},
 	}

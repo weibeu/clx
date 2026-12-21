@@ -105,7 +105,7 @@ RL='{"rate_limits":{"five_hour":{"used_percentage":23.4,"resets_at":4102444800},
 reset_run
 printf 'statusline %s\n' "$RL" >"$STUB_DIR/actions"
 "$CLX" -A alpha 2>/dev/null
-check "status line in a clx session shows its account and weekly usage" grep -qE '^statusline: alpha · 58% left$' "$STUB_DIR/log"
+check "status line in a clx session shows its account and both limits" grep -qE '^statusline: alpha · 7d 58% left · 5h 76% left \(resets ' "$STUB_DIR/log"
 check "status line records the account's usage" test -f "$CLX_STATE_DIR/usage/alpha.json"
 out=$(printf '%s' "$RL" | CLX_ACCOUNT=alpha "$CLX" statusline)
 check "CLX_ACCOUNT alone is not trusted (a claude inside a session runs on main)" grep -qE '^main · ' <<<"$out"
