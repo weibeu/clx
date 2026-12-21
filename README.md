@@ -37,6 +37,24 @@ stored in the macOS Keychain.
 
 `main` is your normal `/login` account. clx doesn't touch it.
 
+## Share an account with another Mac
+
+Move an account to another Mac running clx, end to end encrypted:
+
+```sh
+clx receive                     # on the receiving Mac: prints a one-time code
+clx send work --to <code>       # on the Mac with the account: prints a message
+clx receive <message>           # back on the receiving Mac: saves work
+```
+
+The code and the message are safe to send over any channel. The message is
+encrypted with [age](https://github.com/FiloSottile/age) (post-quantum hybrid
+keys) to a key whose private half never leaves the receiving Mac's Keychain.
+That key lasts an hour and is deleted once used, so the message can't be
+opened again. Both Macs show the same check code, such as `232A-BDB3-F94C`;
+if they match, nobody swapped the code on the way. The token is never shown
+on screen. `main` can't be sent, since it is the Mac's own Claude Code login.
+
 ## See what each account has left
 
 <img src="docs/ls.svg" alt="clx ls: each account with how much of its weekly limit is left, when it resets or is back, best to use first" width="677">

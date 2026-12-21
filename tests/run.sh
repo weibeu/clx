@@ -215,6 +215,38 @@ check "install-statusline refuses to replace another one" bash -c '! "$CLX" inst
 echo '{not json' >"$CLX_SETTINGS_FILE"
 check "refuses to edit invalid settings.json" bash -c '! "$CLX" install-hook && test "$(cat "$CLX_SETTINGS_FILE")" = "{not json"'
 
+echo "send and receive"
+# A second Mac: its own config, state and Keychain.
+B=$STUB_DIR/b
+mkdir -p "$B"
+onB() { STUB_DIR=$B CLX_CONFIG_DIR=$B/config CLX_STATE_DIR=$B/state "$CLX" "$@"; }
+line=$(onB receive 2>"$B/err1")
+code=${line##* }
+check "receive prints the send line with a one-time code" grep -qE '^clx send <account> --to age1pq1[0-9a-z]+$' <<<"$line"
+check "the private key stays in the receiver's Keychain" grep -q 'AGE-SECRET-KEY-PQ-1' "$B/kc/clx-receive__pending"
+msg=$("$CLX" send alpha --to "$code" 2>"$STUB_DIR/send-err")
+check "send prints one encrypted line" grep -qE '^clx1\.[A-Za-z0-9_-]+$' <<<"$msg"
+check "both Macs show the same check code" test "$(grep -oE '[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}' "$B/err1")" = "$(grep -oE '[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}' "$STUB_DIR/send-err")"
+check "the token is never printed" bash -c '! grep -rqF "$0" "$1" "$2" <<<"$3$4"' "$TOK_A" "$B/err1" "$STUB_DIR/send-err" "$line" "$msg"
+onB receive "$msg" 2>"$B/err2"
+check "receive saves the account" test "$(cat "$B/kc/clx-account__alpha")" = "$TOK_A"
+check "with its name and expiry" grep -q "^alpha	" "$B/config/accounts"
+check "and deletes the one-time key" test ! -e "$B/kc/clx-receive__pending"
+check "a used message is refused" bash -c 'STUB_DIR=$1 CLX_CONFIG_DIR=$1/config CLX_STATE_DIR=$1/state "$0" receive "$2" 2>&1 | grep -qi "no receive is pending"' "$CLX" "$B" "$msg"
+onB receive >/dev/null 2>&1
+check "a message for an older code is refused" bash -c 'STUB_DIR=$1 CLX_CONFIG_DIR=$1/config CLX_STATE_DIR=$1/state "$0" receive "$2" 2>&1 | grep -q "not made for this"' "$CLX" "$B" "$msg"
+line=$(onB receive 2>/dev/null)
+msg=$("$CLX" send alpha --to "${line##* }" 2>/dev/null)
+check "an existing name is not replaced silently" bash -c 'STUB_DIR=$1 CLX_CONFIG_DIR=$1/config CLX_STATE_DIR=$1/state "$0" receive "$2" </dev/null 2>&1 | grep -q "already exists"' "$CLX" "$B" "$msg"
+onB receive --as alpha2 "$msg" 2>/dev/null
+check "--as saves it under another name" test "$(cat "$B/kc/clx-account__alpha2")" = "$TOK_A"
+line=$(onB receive 2>/dev/null)
+sed -i '' 's/^[0-9]*:/1000:/' "$B/kc/clx-receive__pending"
+msg=$("$CLX" send alpha --to "${line##* }" 2>/dev/null)
+check "an expired code is refused" bash -c 'STUB_DIR=$1 CLX_CONFIG_DIR=$1/config CLX_STATE_DIR=$1/state "$0" receive "$2" 2>&1 | grep -q "expired"' "$CLX" "$B" "$msg"
+check "main cannot be sent" bash -c '"$0" send main --to "$1" 2>&1 | grep -q "cannot be sent"' "$CLX" "${line##* }"
+check "a damaged message is refused" bash -c 'STUB_DIR=$1 CLX_CONFIG_DIR=$1/config CLX_STATE_DIR=$1/state "$0" receive clx1.AAAA 2>&1 | grep -qE "damaged|not made|pending"' "$CLX" "$B"
+
 echo "secrets and removal"
 check "token never passed in security's arguments" bash -c '! grep -q "sk-ant" "$STUB_DIR/security-argv"'
 check "remove asks first when not told --yes" bash -c '! "$CLX" remove beta </dev/null'

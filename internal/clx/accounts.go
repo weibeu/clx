@@ -30,7 +30,7 @@ type account struct {
 func (a account) isMain() bool { return a.Name == mainAccount }
 
 func validName(name string) bool {
-	return name != mainAccount && name != "best" && nameRE.MatchString(name)
+	return name != mainAccount && name != bestKeyword && nameRE.MatchString(name)
 }
 
 // knownName reports whether name could be an account name at all; used before

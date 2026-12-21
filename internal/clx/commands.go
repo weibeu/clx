@@ -102,7 +102,7 @@ clx ls`,
 	root.SetHelpCommandGroupID("setup")
 	root.AddCommand(
 		cmdUse(), cmdNext(), cmdWhich(),
-		cmdLs(), cmdPlan(), cmdQueue(), cmdAdd(), cmdRemove(), cmdTest(), cmdDefault(),
+		cmdLs(), cmdPlan(), cmdQueue(), cmdAdd(), cmdSend(), cmdReceive(), cmdRemove(), cmdTest(), cmdDefault(),
 		cmdCompletion(),
 		cmdInstall("install-hook", "Add the SessionStart hook", func(bool) (bool, error) { return installHook() }),
 		cmdInstall("uninstall-hook", "Remove the SessionStart hook", func(bool) (bool, error) { return uninstallHook() }),
@@ -518,6 +518,145 @@ account), so clx skips queued accounts that would soon run out too.
 func mustSettings() []byte {
 	b, _ := readSettings()
 	return b
+}
+
+func cmdSend() *cobra.Command {
+	var to string
+	var copyOut bool
+	c := &cobra.Command{
+		Use:   "send <account>",
+		Short: "Encrypt an account for another Mac",
+		Long: `Encrypts an account's token for another Mac running clx. Start there with
+` + "`clx receive`" + `, which prints the code to pass here. The output is safe to
+send over any channel: only that Mac can open it, once.`,
+		GroupID:           "accounts",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: accountNames,
+		RunE: func(_ *cobra.Command, args []string) error {
+			acct, err := mustAccount(args[0])
+			if err != nil {
+				return err
+			}
+			if to == "" || to == "-" {
+				if isTerminal(os.Stdin) {
+					return errors.New("give the receive code with --to; get it by running `clx receive` on the other Mac")
+				}
+				b, _ := io.ReadAll(io.LimitReader(os.Stdin, maxShareLen))
+				to = string(b)
+			}
+			msg, err := sealShare(acct, to)
+			if err != nil {
+				return err
+			}
+			fmt.Println(msg)
+			info("Encrypted %s for the Mac with check code %s.", name(acct.Name), code(checkCode(strings.TrimSpace(to))))
+			hint("Send the text above to it, over any channel. There, run: clx receive <that text>")
+			if copyOut && copyToClipboard(msg) {
+				hint("Also copied to the clipboard.")
+			}
+			return nil
+		},
+	}
+	c.Flags().StringVar(&to, "to", "", "the code `clx receive` printed on the other Mac (- reads it from stdin)")
+	c.Flags().BoolVar(&copyOut, "copy", false, "also copy the output to the clipboard")
+	return c
+}
+
+func cmdReceive() *cobra.Command {
+	var as string
+	var force, copyOut bool
+	c := &cobra.Command{
+		Use:   "receive [message]",
+		Short: "Receive an account from another Mac",
+		Long: `Receives an account from another Mac running clx, end to end encrypted.
+
+  1. here:        clx receive                 prints a one-time code
+  2. other Mac:   clx send work --to <code>   prints an encrypted message
+  3. here:        clx receive <message>       saves work to this Keychain
+
+The code and the message are safe to send over any channel. The code's
+private half never leaves this Mac, lasts an hour, and is deleted once used.
+Both Macs show a check code: if they match, nobody swapped the code.`,
+		GroupID: "accounts",
+		Args:    cobra.MaximumNArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			now := time.Now()
+			if len(args) == 0 {
+				pub, err := startReceive(now)
+				if err != nil {
+					return err
+				}
+				line := "clx send <account> --to " + pub
+				fmt.Println(line)
+				info("Run the line above on the Mac that has the account (put the account's name in). Check code: %s", code(checkCode(pub)))
+				hint("This code works once and expires in an hour. Then run here: clx receive <the message it prints>")
+				if copyOut && copyToClipboard(line) {
+					hint("Also copied to the clipboard.")
+				}
+				return nil
+			}
+			msg := args[0]
+			if msg == "-" {
+				b, _ := io.ReadAll(io.LimitReader(os.Stdin, maxShareLen))
+				msg = string(b)
+			}
+			p, err := openShare(msg, now)
+			if err != nil {
+				return err
+			}
+			target := p.Account
+			if as != "" {
+				target = as
+			}
+			if !validName(target) {
+				return fmt.Errorf("invalid account name %q: use a-z, 0-9, '.', '_' or '-' (at most 32), and not 'main' or 'best'", target)
+			}
+			if _, exists := findAccount(target); exists && !force {
+				if !isTerminal(os.Stdin) {
+					return fmt.Errorf("%s already exists here; add --force to replace it or --as <name> to save it under another name", target)
+				}
+				replace := false
+				if err := huh.NewConfirm().Title(fmt.Sprintf("%s already exists here. Replace its token?", target)).Value(&replace).Run(); err != nil || !replace {
+					return err
+				}
+			}
+			if err := kcPut(target, p.Token); err != nil {
+				return err
+			}
+			p.Token = ""
+			expires := time.Unix(p.Expires, 0)
+			if p.Expires <= 0 {
+				expires = now.Add(tokenLifetime)
+			}
+			accts, err := loadAccounts()
+			if err != nil {
+				return err
+			}
+			accts = slices.DeleteFunc(accts, func(a account) bool { return a.Name == target })
+			if err := saveAccounts(append(accts, account{Name: target, Added: now, Expires: expires})); err != nil {
+				return err
+			}
+			if plans := loadPlans(); p.Plan > 0 && plans[target] == 0 {
+				plans[target] = p.Plan
+				_ = savePlans(plans)
+			}
+			deleteShareKey()
+			success("Received %s. Its token is valid until %s.", name(target), expires.Format("Jan 2, 2006"))
+			hint("Check it with: clx test %s", target)
+			return nil
+		},
+	}
+	c.Flags().StringVar(&as, "as", "", "save the account under this name instead")
+	c.Flags().BoolVar(&force, "force", false, "replace an account with the same name without asking")
+	c.Flags().BoolVar(&copyOut, "copy", false, "also copy the printed code to the clipboard")
+	return c
+}
+
+// copyToClipboard puts s on the macOS clipboard.
+func copyToClipboard(s string) bool {
+	cmd := osexec.Command("pbcopy")
+	cmd.Stdin = strings.NewReader(s)
+	return cmd.Run() == nil
 }
 
 func cmdAdd() *cobra.Command {
